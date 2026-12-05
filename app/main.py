@@ -6,6 +6,7 @@ Endpoints
   GET  /metrics                  Prometheus metrics
   POST /v1/tickets               handle a support ticket with the agent
   GET  /v1/runs[/{id}]           run history and full traces
+  POST /v1/runs/{id}/replay      re-run a stored ticket with the current code
   GET  /v1/stats                 automation rate, cost and latency KPIs
   GET  /v1/approvals             pending human-approval requests
   POST /v1/approvals/{id}        approve / reject (human in the loop)
@@ -119,6 +120,19 @@ def get_run(run_id: str, request: Request, _: Auth) -> dict:
     if not run:
         raise HTTPException(404, "run not found")
     return run
+
+
+@app.post("/v1/runs/{run_id}/replay")
+def replay_run(run_id: str, request: Request, _: Auth) -> dict:
+    """Re-run a stored ticket with the current code and compare outcomes (regression debugging).
+    The stored ticket is the redacted text, so personal data is never replayed."""
+    old_run = request.app.state.store.get_run(run_id)
+    if not old_run:
+        raise HTTPException(404, "run not found")
+    result = request.app.state.workflow.handle(old_run["ticket"], old_run["customer_id"])
+    replay = asdict(result)
+    replay["usage"] = {"input_tokens": result.usage.input_tokens, "output_tokens": result.usage.output_tokens}
+    return {"original_run_id": run_id, "original_outcome": old_run["outcome"], "replay": replay}
 
 
 @app.get("/v1/stats")

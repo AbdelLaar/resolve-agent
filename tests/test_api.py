@@ -83,3 +83,14 @@ def test_roi_endpoint(client):
         r = c.post("/v1/roi", json={"automation_rate": 0.5}).json()
         assert r["monthly_net_savings"] > 0 and len(r["sensitivity"]) == 5
         assert c.post("/v1/roi", json={"bogus": 1}).status_code == 422
+
+
+def test_replay_reruns_a_stored_ticket(client):
+    with client() as c:
+        first = c.post("/v1/tickets", json={"message": "Where is my order ORD-1003?", "customer_id": "C-100"}).json()
+        r = c.post(f"/v1/runs/{first['run_id']}/replay")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["original_outcome"] == first["outcome"]  # hint: what outcome did `first` have?
+        assert body["replay"]["run_id"] != first["run_id"]  # hint: the replay must be a NEW run
+        assert c.post("/v1/runs/does-not-exist/replay").status_code == 404
