@@ -1,0 +1,6 @@
+apiVersion: v2
+name: resolve
+description: Agentic customer-support resolution service
+type: application
+version: 0.1.0        # chart version: bump when templates change
+appVersion: "0.1.0"   # app version: the default image tag

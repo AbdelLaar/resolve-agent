@@ -1,0 +1,4 @@
+# Keep Linux line endings in the repo and the working copy: CI, Docker and Helm run on Linux.
+* text=auto eol=lf
+*.png binary
+*.jpg binary

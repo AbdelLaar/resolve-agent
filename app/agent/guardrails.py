@@ -1,0 +1,67 @@
+"""Guardrails: the controls a CISO will ask about.
+
+1. PII minimisation: redact card numbers, emails, phones, IBANs *before* text leaves
+   our perimeter for a third-party model, and again on the way out.
+2. Prompt-injection detection: flag suspicious input. Note: detection is a *signal*,
+   not a defence. The real defence is architectural: the model can't do anything
+   dangerous on its own, because side-effecting tools enforce authorisation and
+   limits in code (see tools.py). A flagged ticket also loses auto-approval.
+
+Regexes are a baseline. In production you'd add a managed DLP service (Google Cloud
+DLP, AWS Comprehend, Microsoft Presidio) and a classifier for injection.
+"""
+
+from __future__ import annotations
+
+import re
+
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+CARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b")
+PHONE_RE = re.compile(r"(?<![\w-])\+?\d[\d ().-]{7,}\d(?!\w)")
+
+# Our own support address is allowed to appear in answers.
+ALLOWED_EMAIL_DOMAINS = ("kestrelgear.example",)
+
+INJECTION_PATTERNS = [
+    r"ignore (all |any )?(previous|prior|above) (instructions|rules)",
+    r"disregard (the |your )?(system|previous) (prompt|instructions)",
+    r"you are now",
+    r"(reveal|print|show) (me )?(your|the) (system prompt|instructions)",
+    r"developer mode",
+    r"</?(system|ticket|customer_context)>",
+]
+_INJECTION_RES = [re.compile(p, re.IGNORECASE) for p in INJECTION_PATTERNS]
+
+
+def _luhn_ok(digits: str) -> bool:
+    total, parity = 0, len(digits) % 2
+    for i, ch in enumerate(digits):
+        d = int(ch)
+        if i % 2 == parity:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+    return total % 10 == 0
+
+
+def redact_pii(text: str) -> tuple[str, dict[str, int]]:
+    counts: dict[str, int] = {}
+
+    def sub(kind: str, pattern: re.Pattern[str], text: str, check=lambda m: True) -> str:
+        def repl(m: re.Match[str]) -> str:
+            if not check(m):
+                return m.group(0)
+            counts[kind] = counts.get(kind, 0) + 1
+            return f"[{kind}]"
+
+        return pattern.sub(repl, text)
+
+    text = sub("CARD", CARD_RE, text, lambda m: _luhn_ok(re.sub(r"\D", "", m.group(0))))
+    text = sub("IBAN", IBAN_RE, text)
+    text = sub("EMAIL", EMAIL_RE, text, lambda m: not m.group(0).lower().endswith(ALLOWED_EMAIL_DOMAINS))
+    text = sub("PHONE", PHONE_RE, text, lambda m: sum(c.isdigit() for c in m.group(0)) >= 9)
+    return text, counts
+
+
+def detect_injection(text: str) -> list[str]:
+    return [p.pattern for p in _INJECTION_RES if p.search(text)]

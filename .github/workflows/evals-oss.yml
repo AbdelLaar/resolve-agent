@@ -1,0 +1,49 @@
+# Weekly (and on demand): run the eval suite against a real open-source model, served by
+# Ollama on the free GitHub runner (CPU only). No API key, no cost.
+# Small models struggle with multi-step tool use, so this job REPORTS rather than gates;
+# the report documents where a small (3B) model fails and why, which informs model-size decisions.
+name: evals-open-source-model
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Ollama model tag
+        default: qwen2.5:3b
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  ollama:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      LLM_PROVIDERS: ollama
+      OLLAMA_MODEL: ${{ github.event.inputs.model || 'qwen2.5:3b' }}
+      OLLAMA_BASE_URL: http://localhost:11434/v1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -e ".[all]"
+      - name: Install Ollama and pull the model
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          (ollama serve > /tmp/ollama.log 2>&1 &) || true
+          for i in $(seq 1 30); do curl -sf http://localhost:11434/api/tags && break; sleep 2; done
+          ollama pull "$OLLAMA_MODEL"
+      - name: Evals (report only)
+        run: python -m evals.run_evals --min-pass-rate 0 --out evals/results-ollama
+      - name: Publish report
+        if: always()
+        run: cat evals/results-ollama/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report-ollama
+          path: evals/results-ollama

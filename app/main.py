@@ -1,0 +1,166 @@
+"""HTTP API (FastAPI).
+
+Endpoints
+  GET  /                         operator console (static UI)
+  GET  /healthz, /readyz         liveness / readiness probes (Kubernetes, Cloud Run)
+  GET  /metrics                  Prometheus metrics
+  POST /v1/tickets               handle a support ticket with the agent
+  GET  /v1/runs[/{id}]           run history and full traces
+  GET  /v1/stats                 automation rate, cost and latency KPIs
+  GET  /v1/approvals             pending human-approval requests
+  POST /v1/approvals/{id}        approve / reject (human in the loop)
+  POST /v1/roi                   business-case calculator
+
+Run locally:  uvicorn app.main:app --reload
+"""
+
+from __future__ import annotations
+
+import secrets
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from pydantic import BaseModel, Field
+
+from app.agent.orders import OrderStore
+from app.agent.workflow import SupportWorkflow
+from app.business.roi import ROIInputs, compute_roi, sensitivity
+from app.config import BASE_DIR, get_settings
+from app.llm import build_router
+from app.observability.logging import configure_logging
+from app.rag import KnowledgeBase
+from app.storage import Store
+
+STATIC_DIR = BASE_DIR / "static"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    s = get_settings()
+    configure_logging(s.log_level)
+    app.state.settings = s
+    app.state.store = Store(s.db_path)
+    app.state.orders = OrderStore.from_file(s.orders_path)
+    app.state.kb = KnowledgeBase.from_dir(s.kb_dir)
+    app.state.workflow = SupportWorkflow(build_router(s), app.state.kb, app.state.orders, app.state.store, s)
+    yield
+
+
+app = FastAPI(title="Resolve: agentic support resolution", version="0.1.0", lifespan=lifespan)
+
+
+def require_api_key(request: Request, x_api_key: Annotated[str | None, Header()] = None) -> str:
+    """API-key auth. If API_KEYS is unset the service runs in open dev mode.
+    Production: put it behind an API gateway / IAP / OIDC and keep keys in a secret manager."""
+    keys = request.app.state.settings.api_keys
+    if not keys:
+        return "dev"
+    if x_api_key and any(secrets.compare_digest(x_api_key, k) for k in keys):  # constant-time compare
+        return "key:" + x_api_key[:4]
+    raise HTTPException(status_code=401, detail="invalid or missing X-API-Key")
+
+
+Auth = Annotated[str, Depends(require_api_key)]
+
+
+class TicketIn(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    customer_id: str | None = Field(default=None, examples=["C-100"])
+
+
+class DecisionIn(BaseModel):
+    approve: bool
+
+
+@app.get("/", include_in_schema=False)
+def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/healthz")
+def healthz() -> dict:
+    return {"status": "ok"}
+
+
+@app.get("/readyz")
+def readyz(request: Request) -> dict:
+    st = request.app.state
+    if not (st.store.ping() and st.kb.chunks):
+        raise HTTPException(503, "not ready")
+    return {"status": "ready", "kb_chunks": len(st.kb.chunks), "providers": st.settings.llm_providers}
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.post("/v1/tickets")
+def create_ticket(body: TicketIn, request: Request, _: Auth) -> dict:
+    r = request.app.state.workflow.handle(body.message, body.customer_id)
+    out = asdict(r)
+    out["usage"] = {"input_tokens": r.usage.input_tokens, "output_tokens": r.usage.output_tokens}
+    return out
+
+
+@app.get("/v1/runs")
+def list_runs(request: Request, _: Auth, limit: int = 50) -> list[dict]:
+    return request.app.state.store.list_runs(min(limit, 500))
+
+
+@app.get("/v1/runs/{run_id}")
+def get_run(run_id: str, request: Request, _: Auth) -> dict:
+    run = request.app.state.store.get_run(run_id)
+    if not run:
+        raise HTTPException(404, "run not found")
+    return run
+
+
+@app.get("/v1/stats")
+def stats(request: Request, _: Auth) -> dict:
+    return request.app.state.store.stats()
+
+
+@app.get("/v1/approvals")
+def list_approvals(request: Request, _: Auth, status: str | None = "pending") -> list[dict]:
+    return request.app.state.store.list_approvals(status)
+
+
+@app.post("/v1/approvals/{approval_id}")
+def decide(approval_id: str, body: DecisionIn, request: Request, who: Auth) -> dict:
+    st = request.app.state
+    pending = st.store.get_approval(approval_id)
+    if not pending or pending["status"] != "pending":
+        raise HTTPException(404, "approval not found or already decided")
+    if body.approve and pending["kind"] == "refund":
+        # Re-check policy at decision time: the world may have changed since the request
+        # (e.g. the order was refunded through another ticket). Never pay out twice.
+        p = pending["payload"]
+        order = st.orders.get_order(p["order_id"], p["customer_id"])
+        if not order or not order["refund_eligible"]:
+            reason = order.get("refund_ineligible_reason", "not eligible") if order else "order not found"
+            raise HTTPException(409, f"cannot approve: {reason}. Reject this request instead.")
+    decided = st.store.decide_approval(approval_id, body.approve, who)
+    if not decided:
+        raise HTTPException(404, "approval not found or already decided")
+    if decided["status"] == "approved" and decided["kind"] == "refund":
+        p = decided["payload"]
+        st.orders.mark_refunded(p["order_id"], p["amount"])
+    return decided
+
+
+@app.post("/v1/roi")
+def roi(body: dict, _: Auth) -> dict:
+    try:
+        inputs = ROIInputs(**{**asdict(ROIInputs()), **body})
+    except TypeError as e:
+        raise HTTPException(422, str(e)) from e
+    return {**compute_roi(inputs), "sensitivity": sensitivity(inputs)}
+
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

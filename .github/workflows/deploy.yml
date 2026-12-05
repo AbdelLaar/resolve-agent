@@ -1,0 +1,73 @@
+# OPTIONAL cloud reference: continuous delivery to Google Cloud Run.
+# Inert by default: it does nothing unless the GCP_PROJECT_ID repository variable is set.
+# Google Cloud requires a billing account (card) even for free-tier usage, so the $0 path
+# for this project is the Kubernetes e2e job in ci.yml. This file shows the cloud pattern.
+# Runs only after CI passes on main (or manually), and only if GCP is configured.
+#
+# One-time setup:
+#   1. cd infra/terraform && terraform apply -var project_id=... -var github_repo=<owner>/<repo>
+#   2. Add GitHub repository *variables*: GCP_PROJECT_ID, GCP_REGION
+#      and *secrets*: GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_SERVICE_ACCOUNT (terraform outputs)
+#   3. Create a GitHub environment "production" with required reviewers for a manual gate.
+name: deploy
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write   # lets the job request a GitHub OIDC token (keyless auth to GCP)
+
+env:
+  SERVICE: resolve-agent
+
+jobs:
+  deploy:
+    if: >-
+      vars.GCP_PROJECT_ID != '' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push image to Artifact Registry
+        id: build
+        run: |
+          IMAGE="${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${SERVICE}/${SERVICE}:$(git rev-parse HEAD)"
+          gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      # Canary: deploy a new revision with 0% traffic, smoke-test it on its own URL,
+      # then shift traffic. A failed smoke test leaves production untouched.
+      - name: Deploy candidate revision (no traffic)
+        run: |
+          gcloud run deploy "$SERVICE" --image "${{ steps.build.outputs.image }}" \
+            --region "${{ vars.GCP_REGION }}" --no-traffic --tag candidate --quiet
+
+      - name: Smoke test candidate
+        run: |
+          # Tagged revisions get their own URL: https://candidate---<service-url-host>
+          BASE=$(gcloud run services describe "$SERVICE" --region "${{ vars.GCP_REGION }}" --format 'value(status.url)')
+          URL="${BASE/https:\/\//https://candidate---}"
+          curl --fail --retry 5 --retry-delay 3 "$URL/readyz"
+          curl --fail -X POST "$URL/v1/tickets" -H 'Content-Type: application/json' \
+               -H "X-API-Key: ${{ secrets.SMOKE_TEST_API_KEY }}" \
+               -d '{"message":"How long does standard shipping take?"}'
+
+      - name: Promote candidate to 100% traffic
+        run: gcloud run services update-traffic "$SERVICE" --region "${{ vars.GCP_REGION }}" --to-tags candidate=100 --quiet

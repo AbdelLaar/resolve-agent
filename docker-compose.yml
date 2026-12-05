@@ -1,0 +1,35 @@
+# Local "production-like" stack (all free, open-source images).
+#
+#   docker compose up --build                       # API + UI only        -> http://localhost:8080
+#   docker compose --profile monitoring up --build  # + Prometheus :9090, Grafana :3000 (admin/admin)
+#
+# On an 8 GB laptop, prefer the API-only stack and run Ollama natively on Windows
+# (not in Docker): set OLLAMA_BASE_URL=http://host.docker.internal:11434/v1 in .env.
+
+services:
+  api:
+    build: .
+    ports: ["8080:8080"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DB_PATH: /data/resolve.db
+    volumes: ["api-data:/data"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: ["monitoring"]
+    volumes: ["./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:latest
+    profiles: ["monitoring"]
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
+
+volumes:
+  api-data:

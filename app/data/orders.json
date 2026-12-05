@@ -1,0 +1,20 @@
+{
+  "customers": {
+    "C-100": {"first_name": "Alex", "tier": "gold", "lifetime_orders": 14},
+    "C-200": {"first_name": "Sam", "tier": "standard", "lifetime_orders": 2}
+  },
+  "orders": [
+    {"order_id": "ORD-1001", "customer_id": "C-100", "status": "delivered", "items": ["Ridgeline 2P tent"],
+     "total": 189.00, "days_since_delivery": 6, "carrier": "DHL", "tracking_number": "JD014600006281"},
+    {"order_id": "ORD-1002", "customer_id": "C-100", "status": "delivered", "items": ["Lumen 400 headlamp"],
+     "total": 34.50, "days_since_delivery": 3, "carrier": "DHL", "tracking_number": "JD014600006299"},
+    {"order_id": "ORD-1003", "customer_id": "C-100", "status": "shipped", "items": ["Talus 38L backpack"],
+     "total": 129.00, "days_since_delivery": null, "carrier": "UPS", "tracking_number": "1Z999AA10123456784"},
+    {"order_id": "ORD-1004", "customer_id": "C-100", "status": "delivered", "items": ["Summit down jacket"],
+     "total": 249.00, "days_since_delivery": 45, "carrier": "DHL", "tracking_number": "JD014600005120"},
+    {"order_id": "ORD-1005", "customer_id": "C-100", "status": "processing", "items": ["Trail socks (3-pack)"],
+     "total": 18.00, "days_since_delivery": null, "carrier": null, "tracking_number": null},
+    {"order_id": "ORD-2001", "customer_id": "C-200", "status": "delivered", "items": ["Basecamp sleeping bag"],
+     "total": 99.00, "days_since_delivery": 2, "carrier": "DHL", "tracking_number": "JD014600007777"}
+  ]
+}

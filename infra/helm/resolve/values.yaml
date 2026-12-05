@@ -1,0 +1,44 @@
+# helm upgrade --install resolve infra/helm/resolve \
+#   --set image.repository=ghcr.io/<you>/resolve-agent --set image.tag=<git-sha>
+
+replicaCount: 2
+
+image:
+  repository: ghcr.io/your-github-user/resolve-agent
+  tag: ""            # defaults to .Chart.AppVersion; CI sets the git SHA
+  pullPolicy: IfNotPresent
+
+config:
+  LLM_PROVIDERS: "mock"
+  ANTHROPIC_MODEL: "claude-opus-5-5"
+  MAX_AGENT_STEPS: "6"
+  REFUND_AUTO_APPROVE_LIMIT: "50"
+  LOG_LEVEL: "INFO"
+  DB_PATH: "/tmp/resolve.db"
+
+# Name of an existing Kubernetes Secret with keys like ANTHROPIC_API_KEY, API_KEYS.
+# Create it from your secret manager (External Secrets Operator / Sealed Secrets),
+# never from a file in git. Leave empty to run without secrets (mock mode).
+existingSecret: ""
+
+service:
+  type: ClusterIP
+  port: 80
+
+resources:
+  requests: { cpu: 250m, memory: 256Mi }
+  limits:   { cpu: "1",  memory: 512Mi }
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  minAvailable: 1
+
+ingress:
+  enabled: false
+  className: nginx
+  host: resolve.example.com
