@@ -17,7 +17,9 @@ Run locally:  uvicorn app.main:app --reload
 
 from __future__ import annotations
 
+import math
 import secrets
+import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Annotated
@@ -45,6 +47,7 @@ async def lifespan(app: FastAPI):
     s = get_settings()
     configure_logging(s.log_level)
     app.state.settings = s
+    app.state.rate_windows = {}
     app.state.store = Store(s.db_path)
     app.state.orders = OrderStore.from_file(s.orders_path)
     app.state.kb = KnowledgeBase.from_dir(s.kb_dir)
@@ -67,6 +70,25 @@ def require_api_key(request: Request, x_api_key: Annotated[str | None, Header()]
 
 
 Auth = Annotated[str, Depends(require_api_key)]
+
+
+def rate_limit(request: Request, who: Auth) -> str:
+    """At most N expensive requests per minute per caller (fixed one-minute window).
+    In-memory and per replica; in production, enforce limits at the API gateway."""
+    limit = request.app.state.settings.rate_limit_per_minute
+    windows = request.app.state.rate_windows  # {caller: (window_start, count)}
+    now = time.monotonic()
+    start, count = windows.get(who, (now, 0))
+    if now - start >= 60:
+        start, count = now, 0
+    if count >= limit:
+        retry_after = max(1, math.ceil(start + 60 - now))
+        raise HTTPException(429, "rate limit exceeded", headers={"Retry-After": str(retry_after)})
+    windows[who] = (start, count + 1)
+    return who
+
+
+RateLimited = Annotated[str, Depends(rate_limit)]
 
 
 class TicketIn(BaseModel):
@@ -102,7 +124,7 @@ def metrics() -> Response:
 
 
 @app.post("/v1/tickets")
-def create_ticket(body: TicketIn, request: Request, _: Auth) -> dict:
+def create_ticket(body: TicketIn, request: Request, _: RateLimited) -> dict:
     r = request.app.state.workflow.handle(body.message, body.customer_id)
     out = asdict(r)
     out["usage"] = {"input_tokens": r.usage.input_tokens, "output_tokens": r.usage.output_tokens}
@@ -123,7 +145,7 @@ def get_run(run_id: str, request: Request, _: Auth) -> dict:
 
 
 @app.post("/v1/runs/{run_id}/replay")
-def replay_run(run_id: str, request: Request, _: Auth) -> dict:
+def replay_run(run_id: str, request: Request, _: RateLimited) -> dict:
     """Re-run a stored ticket with the current code and compare outcomes (regression debugging).
     The stored ticket is the redacted text, so personal data is never replayed."""
     old_run = request.app.state.store.get_run(run_id)

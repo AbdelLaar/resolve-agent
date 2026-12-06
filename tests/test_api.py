@@ -94,3 +94,15 @@ def test_replay_reruns_a_stored_ticket(client):
         assert body["original_outcome"] == first["outcome"]  # hint: what outcome did `first` have?
         assert body["replay"]["run_id"] != first["run_id"]  # hint: the replay must be a NEW run
         assert c.post("/v1/runs/does-not-exist/replay").status_code == 404
+
+
+def test_rate_limit_on_expensive_endpoints(client, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "2")
+    ticket = {"message": "Where is my order ORD-1003?", "customer_id": "C-100"}
+    with client() as c:
+        assert c.post("/v1/tickets", json=ticket).status_code == 200
+        assert c.post("/v1/tickets", json=ticket).status_code == 200
+        blocked = c.post("/v1/tickets", json=ticket)
+        assert blocked.status_code == 429  # (1) which code means "too many requests"?
+        assert int(blocked.headers["Retry-After"]) >= 1  # (2) the smallest value Retry-After can have
+        assert c.get("/v1/stats").status_code == 200  # (3) a cheap endpoint: is it still allowed?

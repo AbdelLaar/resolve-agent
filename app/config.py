@@ -38,6 +38,7 @@ class Settings:
     refund_auto_approve_limit: float
     # Security
     api_keys: list[str]
+    rate_limit_per_minute: int
     # Storage
     db_path: str
     kb_dir: Path
@@ -66,6 +67,7 @@ def get_settings() -> Settings:
         max_tool_result_chars=int(os.getenv("MAX_TOOL_RESULT_CHARS", "4000")),
         refund_auto_approve_limit=float(os.getenv("REFUND_AUTO_APPROVE_LIMIT", "50")),
         api_keys=_list("API_KEYS", ""),
+        rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "30")),
         db_path=os.getenv("DB_PATH", str(BASE_DIR / "resolve.db")),
         kb_dir=Path(os.getenv("KB_DIR", str(BASE_DIR / "app" / "data" / "kb"))),
         orders_path=Path(os.getenv("ORDERS_PATH", str(BASE_DIR / "app" / "data" / "orders.json"))),
