@@ -55,6 +55,11 @@ ADRs record *why* a decision was made, so the next engineer (or the client's arc
 - **Decision:** GitHub Actions authenticates to GCP with Workload Identity Federation (OIDC). There are no JSON keys.
 - **Consequences:** No long-lived credential to leak or rotate. Access is scoped to one repository.
 
+### ADR-009: Streaming answers without bypassing the guardrails
+- **Context:** A local model takes 10–30 s per ticket. Showing the answer as it is written makes that wait acceptable, but streaming raw tokens would skip the output PII guard, and a retry or fallback mid-stream would leave half an answer on screen.
+- **Decision:** `POST /v1/tickets/stream` sends Server-Sent Events (`step`, `tool`, `text`, `discard`, `done`). Text is released **sentence by sentence after `redact_pii`** (`StreamRedactor`), never token by token. If a provider fails after streaming, the router calls `on_discard` and the client drops the partial text before the next attempt. Text written before a tool call is also discarded, because it isn't the answer. The final `done` event carries the stored, fully guarded result, which the UI renders as the source of truth.
+- **Consequences:** Streaming is implemented for OpenAI-compatible servers (Ollama, vLLM, OpenAI) and simulated by the mock. The Claude and Gemini adapters accept the hook but still return the answer whole. SSE over `fetch` (not `EventSource`) because the request is a `POST` with an API-key header. Proxies must not buffer the response (`X-Accel-Buffering: no`).
+
 ## Scaling and cost notes
 
 - The service is stateless apart from the store, so it scales horizontally. LLM calls are I/O-bound: Cloud Run concurrency is 20 per instance. Validate that with a load test (k6 or Locust) against the mock provider, then against a real provider within its rate limits.

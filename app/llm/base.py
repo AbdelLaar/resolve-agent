@@ -13,11 +13,15 @@ message again it replays `raw` verbatim; a different provider uses the neutral f
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 Role = Literal["user", "assistant", "tool"]
 StopReason = Literal["end_turn", "tool_use", "max_tokens", "refusal", "other"]
+# Receives text pieces while the model is still writing (streaming). Adapters that can't
+# stream simply never call it; the full text still arrives in the LLMResponse.
+TextSink = Callable[[str], None]
 
 
 @dataclass
@@ -80,4 +84,6 @@ class LLMProvider(Protocol):
     name: str
     model: str
 
-    def complete(self, system: str, messages: list[Message], tools: list[ToolSpec]) -> LLMResponse: ...
+    def complete(
+        self, system: str, messages: list[Message], tools: list[ToolSpec], on_text: TextSink | None = None
+    ) -> LLMResponse: ...

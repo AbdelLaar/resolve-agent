@@ -16,7 +16,7 @@ import itertools
 import json
 import re
 
-from app.llm.base import LLMResponse, Message, ToolCall, ToolSpec, Usage
+from app.llm.base import LLMResponse, Message, TextSink, ToolCall, ToolSpec, Usage
 
 ORDER_RE = re.compile(r"\bORD-\d{4,}\b", re.IGNORECASE)
 TICKET_RE = re.compile(r"<ticket>(.*?)</ticket>", re.DOTALL)
@@ -45,7 +45,9 @@ class MockProvider:
     name = "mock"
     model = "mock-1"
 
-    def complete(self, system: str, messages: list[Message], tools: list[ToolSpec]) -> LLMResponse:
+    def complete(
+        self, system: str, messages: list[Message], tools: list[ToolSpec], on_text: TextSink | None = None
+    ) -> LLMResponse:
         available = {t.name for t in tools}
         last_user = max(i for i, m in enumerate(messages) if m.role == "user")
         match = TICKET_RE.search(messages[last_user].content)
@@ -56,6 +58,9 @@ class MockProvider:
         results = {m.tool_name: _json(m.content) for m in turn if m.role == "tool"}
 
         msg = self._decide(ticket, lower, available, called, results)
+        if on_text and msg.content:  # imitate token streaming: word by word
+            for piece in re.findall(r"\S+\s*", msg.content):
+                on_text(piece)
         prompt_chars = len(system) + sum(len(m.content) for m in messages) + 600 * len(tools)
         out_chars = len(msg.content) + sum(len(json.dumps(tc.arguments)) for tc in msg.tool_calls)
         return LLMResponse(

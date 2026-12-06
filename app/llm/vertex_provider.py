@@ -15,7 +15,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from app.llm.base import LLMResponse, Message, ProviderError, ToolCall, ToolSpec, Usage
+from app.llm.base import LLMResponse, Message, ProviderError, TextSink, ToolCall, ToolSpec, Usage
 
 
 class GeminiProvider:
@@ -65,7 +65,10 @@ class GeminiProvider:
         flush()
         return out
 
-    def complete(self, system: str, messages: list[Message], tools: list[ToolSpec]) -> LLMResponse:
+    def complete(
+        self, system: str, messages: list[Message], tools: list[ToolSpec], on_text: TextSink | None = None
+    ) -> LLMResponse:
+        # Streaming not implemented for this adapter: on_text is ignored, the answer arrives whole (ADR-009).
         t = self._types
         config = t.GenerateContentConfig(
             system_instruction=system,

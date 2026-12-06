@@ -106,3 +106,18 @@ def test_rate_limit_on_expensive_endpoints(client, monkeypatch):
         assert blocked.status_code == 429  # (1) which code means "too many requests"?
         assert int(blocked.headers["Retry-After"]) >= 1  # (2) the smallest value Retry-After can have
         assert c.get("/v1/stats").status_code == 200  # (3) a cheap endpoint: is it still allowed?
+
+
+def test_ticket_stream_sends_live_events_then_the_result(client):
+    import json
+
+    with client() as c:
+        r = c.post("/v1/tickets/stream", json={"message": "Where is ORD-1003?", "customer_id": "C-100"})
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+        events = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
+        types = [e["type"] for e in events]
+        assert types[0] == "step" and "tool" in types and types[-1] == "done"
+        done = events[-1]["result"]
+        streamed = "".join(e["text"] for e in events if e["type"] == "text")
+        assert done["outcome"] == "resolved" and streamed.strip() == done["answer"].strip()
+        assert c.get(f"/v1/runs/{done['run_id']}").status_code == 200  # stored like any ticket

@@ -110,3 +110,22 @@ def test_no_deadline_keeps_old_behaviour():
     clock, p = FakeClock(), Flaky("a", failures=2)
     resp = LLMRouter([p], backoff_base_s=10, sleep=clock.sleep, clock=clock).complete("sys", MSG, [])
     assert resp.provider == "a" and p.calls == 3
+
+
+class StreamsThenFails:
+    """Streams a few words, then the connection drops."""
+
+    name, model = "a", "mock-1"
+
+    def complete(self, system, messages, tools, on_text=None):
+        if on_text:
+            on_text("Half an ans")
+        raise ProviderError("connection reset", retryable=False)
+
+
+def test_partial_stream_is_discarded_before_fallback():
+    events: list[str] = []
+    router = LLMRouter([StreamsThenFails(), MockProvider()], sleep=lambda s: None)
+    resp = router.complete("sys", MSG, [], on_text=events.append, on_discard=lambda: events.append("<discard>"))
+    assert events[:2] == ["Half an ans", "<discard>"]  # caller drops the broken text first
+    assert "".join(events[2:]) == resp.message.content  # then the fallback's full answer streams

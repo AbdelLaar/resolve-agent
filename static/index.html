@@ -74,6 +74,9 @@ textarea:focus,input:focus,button:focus-visible{outline:2px solid var(--accent);
 .msg{max-width:88%;padding:12px 14px;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 .msg.cust{justify-self:end;background:var(--panel);border-bottom-right-radius:3px}
 .msg.agent{justify-self:start;background:var(--bg);border:1px solid var(--line);border-bottom-left-radius:3px}
+.msg.live .caret{display:inline-block;width:.5em;height:1em;vertical-align:-2px;margin-left:1px;background:var(--accent);animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.msg.live .caret{animation:none}}
 .msg small{display:block;font-size:12px;color:var(--muted);margin-bottom:4px;white-space:normal}
 .pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
 .pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
@@ -248,10 +251,28 @@ const rich = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
 $("#apikey").value = localStorage.getItem("apikey") || "";
 $("#apikey").addEventListener("change", e => localStorage.setItem("apikey", e.target.value));
 
-async function api(path, opts = {}) {
+async function request(path, opts = {}) {
   const res = await fetch(path, {...opts, headers: {"Content-Type": "application/json", "X-API-Key": $("#apikey").value}});
   if (!res.ok) throw new Error(res.status === 401 ? "Invalid or missing API key (top right)." : `${res.status}: ${await res.text()}`);
-  return res.json();
+  return res;
+}
+const api = async (path, opts) => (await request(path, opts)).json();
+
+/* Read a Server-Sent Events response (POST, so not EventSource) and call onEvent per event. */
+async function readEvents(res, onEvent) {
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) return;
+    buf += value;
+    let cut;
+    while ((cut = buf.indexOf("\n\n")) >= 0) {
+      const data = buf.slice(0, cut).split("\n").find(l => l.startsWith("data: "));
+      buf = buf.slice(cut + 2);
+      if (data) onEvent(JSON.parse(data.slice(6)));
+    }
+  }
 }
 
 /* ---------- tabs ---------- */
@@ -356,8 +377,21 @@ async function send() {
   btn.disabled = true; btn.textContent = "Working…";
   try {
     const customer_id = document.querySelector("input[name=cust]:checked").value || null;
-    const r = await api("/v1/tickets", {method: "POST", body: JSON.stringify({message, customer_id})});
-    $("#result").innerHTML = renderRun(await api("/v1/runs/" + r.run_id));
+    $("#result").innerHTML = `<div class="card"><div class="thread"><div class="msg agent live" aria-live="polite">
+      <small id="live-status">Resolve agent · reading the ticket…</small><span id="live-text"></span><span class="caret"></span></div></div></div>`;
+    const res = await request("/v1/tickets/stream", {method: "POST", body: JSON.stringify({message, customer_id})});
+    let text = "", result = null;
+    await readEvents(res, ev => {
+      if (ev.type === "step") $("#live-status").textContent = `Resolve agent · model call ${ev.step}…`;
+      else if (ev.type === "tool") $("#live-status").textContent = `Resolve agent · used ${ev.name}${ev.is_error ? " (error)" : ""}`;
+      else if (ev.type === "discard") text = "";
+      else if (ev.type === "text") text += ev.text;
+      else if (ev.type === "done") result = ev.result;
+      else if (ev.type === "error") throw new Error(ev.detail);
+      $("#live-text").innerHTML = rich(text);
+    });
+    if (!result) throw new Error("The connection closed before the agent finished.");
+    $("#result").innerHTML = renderRun(await api("/v1/runs/" + result.run_id));
     refreshApprovalCount();
   } catch (e) { $("#result").innerHTML = `<div class="empty" style="color:var(--bad)">${esc(e.message)}</div>`; }
   btn.disabled = false; btn.textContent = "Send to agent";

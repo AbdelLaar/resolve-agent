@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.llm.base import LLMResponse, Message, ProviderError, StopReason, ToolCall, ToolSpec, Usage
+from app.llm.base import LLMResponse, Message, ProviderError, StopReason, TextSink, ToolCall, ToolSpec, Usage
 
 _STOP_MAP: dict[str, StopReason] = {
     "end_turn": "end_turn",
@@ -86,7 +86,10 @@ class AnthropicProvider:
             self.client = anthropic.Anthropic(max_retries=0)
             self._server_fallback = model in _SERVER_FALLBACK_MODELS
 
-    def complete(self, system: str, messages: list[Message], tools: list[ToolSpec]) -> LLMResponse:
+    def complete(
+        self, system: str, messages: list[Message], tools: list[ToolSpec], on_text: TextSink | None = None
+    ) -> LLMResponse:
+        # Streaming not implemented for this adapter: on_text is ignored, the answer arrives whole (ADR-009).
         kwargs: dict[str, Any] = {
             "model": self.model,
             "max_tokens": 16000,

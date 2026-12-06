@@ -14,6 +14,7 @@ DLP, AWS Comprehend, Microsoft Presidio) and a classifier for injection.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 CARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
@@ -65,3 +66,36 @@ def redact_pii(text: str) -> tuple[str, dict[str, int]]:
 
 def detect_injection(text: str) -> list[str]:
     return [p.pattern for p in _INJECTION_RES if p.search(text)]
+
+
+# A sentence ends at . ! ? followed by whitespace, or at a line break.
+_SENTENCE_END = re.compile(r"[.!?]\s+|\n")
+
+
+class StreamRedactor:
+    """Output guardrail for streamed text.
+
+    Streaming must not bypass redact_pii: a token-by-token stream would show a card or
+    phone number before the guard sees the whole answer. So text is held back until a
+    sentence is complete, and only redacted sentences are released. PII never contains
+    a sentence break, so redacting per sentence catches what redacting the whole answer
+    would. The trade-off is granularity: the reader sees sentences, not single tokens.
+    """
+
+    def __init__(self, emit: Callable[[str], None]) -> None:
+        self._emit, self._buf = emit, ""
+
+    def feed(self, piece: str) -> None:
+        self._buf += piece
+        ends = [m.end() for m in _SENTENCE_END.finditer(self._buf)]
+        if ends:
+            ready, self._buf = self._buf[: ends[-1]], self._buf[ends[-1] :]
+            self._emit(redact_pii(ready)[0])
+
+    def flush(self) -> None:
+        if self._buf:
+            self._emit(redact_pii(self._buf)[0])
+            self._buf = ""
+
+    def discard(self) -> None:
+        self._buf = ""

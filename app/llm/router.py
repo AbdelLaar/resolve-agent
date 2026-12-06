@@ -10,6 +10,8 @@ concerns it handles:
   instead of paying its timeout on every request (protects p95 latency).
 - Stickiness: within one conversation, prefer the provider that produced the previous
   turn so provider-native context (thinking blocks etc.) is preserved.
+- Streaming: text pieces are forwarded to `on_text`; if a provider fails after it has
+  already streamed some text, `on_discard` tells the caller to drop that partial text.
 - Every call is timed, costed and exported as Prometheus metrics.
 """
 
@@ -21,7 +23,7 @@ import time
 from collections.abc import Callable
 
 from app.config import Settings
-from app.llm.base import LLMProvider, LLMResponse, Message, ProviderError, ToolSpec
+from app.llm.base import LLMProvider, LLMResponse, Message, ProviderError, TextSink, ToolSpec
 from app.llm.pricing import cost_usd
 from app.observability.metrics import LLM_COST, LLM_LATENCY, LLM_REQUESTS, LLM_TOKENS
 
@@ -85,8 +87,16 @@ class LLMRouter:
         tools: list[ToolSpec],
         prefer: str | None = None,
         deadline: float | None = None,
+        on_text: TextSink | None = None,
+        on_discard: Callable[[], None] | None = None,
     ) -> LLMResponse:
         errors: list[str] = []
+        streamed = False
+
+        def forward(piece: str) -> None:
+            nonlocal streamed
+            streamed = True
+            on_text(piece)  # type: ignore[misc]  # only used when on_text is set
 
         def out_of_time(extra_s: float = 0.0) -> bool:
             return deadline is not None and self._clock() + extra_s >= deadline
@@ -100,8 +110,14 @@ class LLMRouter:
                     raise TimeBudgetExceeded("; ".join([*errors, "time budget exceeded"]))
                 start = time.perf_counter()
                 try:
-                    resp = provider.complete(system, messages, tools)
+                    if on_text is None:
+                        resp = provider.complete(system, messages, tools)
+                    else:
+                        resp = provider.complete(system, messages, tools, on_text=forward)
                 except ProviderError as e:
+                    if streamed and on_discard:  # the next attempt starts its text from scratch
+                        on_discard()
+                    streamed = False
                     LLM_REQUESTS.labels(provider.name, "error").inc()
                     errors.append(f"{provider.name}#{attempt}: {e}")
                     log.warning("provider call failed", extra={"provider": provider.name, "error": str(e)})

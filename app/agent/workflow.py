@@ -13,12 +13,13 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.agent import tools
 from app.agent.context import SYSTEM_PROMPT, build_user_turn
-from app.agent.guardrails import detect_injection, redact_pii
+from app.agent.guardrails import StreamRedactor, detect_injection, redact_pii
 from app.agent.orders import OrderStore
 from app.config import Settings
 from app.llm import AllProvidersFailed, LLMRouter, Message, TimeBudgetExceeded, Usage
@@ -77,16 +78,27 @@ class SupportWorkflow:
     def __init__(self, router: LLMRouter, kb: KnowledgeBase, orders: OrderStore, store: Store, settings: Settings):
         self.router, self.kb, self.orders, self.store, self.settings = router, kb, orders, store, settings
 
-    def handle(self, message: str, customer_id: str | None = None) -> RunResult:
+    def handle(
+        self, message: str, customer_id: str | None = None, on_event: Callable[[dict], None] | None = None
+    ) -> RunResult:
+        """Handle one ticket. on_event, if given, receives live progress events (used for
+        streaming to the UI): step, text (redacted answer pieces), discard, tool."""
         run_id = uuid.uuid4().hex[:12]
         token = run_id_var.set(run_id)
         try:
-            return self._handle(run_id, message, customer_id)
+            return self._handle(run_id, message, customer_id, on_event)
         finally:
             run_id_var.reset(token)
 
-    def _handle(self, run_id: str, message: str, customer_id: str | None) -> RunResult:
+    def _handle(
+        self, run_id: str, message: str, customer_id: str | None, on_event: Callable[[dict], None] | None
+    ) -> RunResult:
         s = self.settings
+
+        def emit(event: dict) -> None:
+            if on_event:
+                on_event(event)
+
         trace = Trace(run_id)
 
         with trace.span("guard_input") as span:
@@ -120,10 +132,24 @@ class SupportWorkflow:
         deadline = self.router.deadline(s.ticket_time_budget_s)
         step = 0
         for step in range(1, s.max_agent_steps + 1):  # noqa: B007 (step used after loop)
+            emit({"type": "step", "step": step})
+            # Streamed text passes the output PII guard sentence by sentence before it leaves.
+            redactor = StreamRedactor(lambda text: emit({"type": "text", "text": text}))
+
+            def discard(r: StreamRedactor = redactor) -> None:
+                r.discard()
+                emit({"type": "discard"})
+
             with trace.span("llm_call", step=step) as span:
                 try:
                     resp = self.router.complete(
-                        SYSTEM_PROMPT, history, tools.TOOL_SPECS, prefer=provider, deadline=deadline
+                        SYSTEM_PROMPT,
+                        history,
+                        tools.TOOL_SPECS,
+                        prefer=provider,
+                        deadline=deadline,
+                        on_text=redactor.feed if on_event else None,
+                        on_discard=discard,
                     )
                 except AllProvidersFailed as e:
                     span["error"] = str(e)
@@ -145,10 +171,12 @@ class SupportWorkflow:
             history.append(resp.message)
 
             if resp.stop_reason == "tool_use" and resp.message.tool_calls:
+                discard()  # text written before a tool call ("let me check...") is not the answer
                 for call in resp.message.tool_calls:
                     with trace.span(f"tool:{call.name}", arguments=call.arguments) as span:
                         content, is_error = tools.execute(call, ctx, s.max_tool_result_chars)
                         span.update(is_error=is_error, result_preview=content[:300])
+                    emit({"type": "tool", "name": call.name, "is_error": is_error})
                     history.append(
                         Message("tool", content, tool_call_id=call.id, tool_name=call.name, is_error=is_error)
                     )
@@ -156,6 +184,7 @@ class SupportWorkflow:
             if resp.stop_reason == "refusal":
                 forced_escalation = "model_refusal"
                 break
+            redactor.flush()
             answer = resp.message.content
             break
         else:

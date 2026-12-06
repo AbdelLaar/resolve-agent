@@ -5,6 +5,7 @@ Endpoints
   GET  /healthz, /readyz         liveness / readiness probes (Kubernetes, Cloud Run)
   GET  /metrics                  Prometheus metrics
   POST /v1/tickets               handle a support ticket with the agent
+  POST /v1/tickets/stream        same, with live progress as Server-Sent Events
   GET  /v1/runs[/{id}]           run history and full traces
   POST /v1/runs/{id}/replay      re-run a stored ticket with the current code
   GET  /v1/stats                 automation rate, cost and latency KPIs
@@ -17,21 +18,26 @@ Run locally:  uvicorn app.main:app --reload
 
 from __future__ import annotations
 
+import json
+import logging
 import math
+import queue
 import secrets
+import threading
 import time
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
 from app.agent.orders import OrderStore
-from app.agent.workflow import SupportWorkflow
+from app.agent.workflow import RunResult, SupportWorkflow
 from app.business.roi import ROIInputs, compute_roi, sensitivity
 from app.config import BASE_DIR, get_settings
 from app.llm import build_router
@@ -40,6 +46,7 @@ from app.rag import KnowledgeBase
 from app.storage import Store
 
 STATIC_DIR = BASE_DIR / "static"
+log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -123,12 +130,46 @@ def metrics() -> Response:
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-@app.post("/v1/tickets")
-def create_ticket(body: TicketIn, request: Request, _: RateLimited) -> dict:
-    r = request.app.state.workflow.handle(body.message, body.customer_id)
+def result_dict(r: RunResult) -> dict:
     out = asdict(r)
     out["usage"] = {"input_tokens": r.usage.input_tokens, "output_tokens": r.usage.output_tokens}
     return out
+
+
+@app.post("/v1/tickets")
+def create_ticket(body: TicketIn, request: Request, _: RateLimited) -> dict:
+    return result_dict(request.app.state.workflow.handle(body.message, body.customer_id))
+
+
+@app.post("/v1/tickets/stream")
+def stream_ticket(body: TicketIn, request: Request, _: RateLimited) -> StreamingResponse:
+    """Server-Sent Events: `step`, `text` (redacted answer pieces), `discard`, `tool`, then one
+    `done` with the full result (or `error`). The workflow runs in a worker thread and pushes
+    events into a queue; this generator drains it. If the client disconnects, the ticket still
+    finishes and is stored, so an approval request is never left half-made."""
+    events: queue.Queue[dict | None] = queue.Queue()
+    workflow = request.app.state.workflow
+
+    def work() -> None:
+        try:
+            result = workflow.handle(body.message, body.customer_id, events.put)
+            events.put({"type": "done", "result": result_dict(result)})
+        except Exception:
+            log.exception("streamed ticket failed")
+            events.put({"type": "error", "detail": "internal error"})
+        finally:
+            events.put(None)  # end of stream
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def sse() -> Iterator[str]:
+        while (event := events.get()) is not None:
+            yield f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+
+    # no-cache + X-Accel-Buffering: stop proxies (nginx, ingress) from holding events back
+    return StreamingResponse(
+        sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    )
 
 
 @app.get("/v1/runs")
@@ -152,9 +193,7 @@ def replay_run(run_id: str, request: Request, _: RateLimited) -> dict:
     if not old_run:
         raise HTTPException(404, "run not found")
     result = request.app.state.workflow.handle(old_run["ticket"], old_run["customer_id"])
-    replay = asdict(result)
-    replay["usage"] = {"input_tokens": result.usage.input_tokens, "output_tokens": result.usage.output_tokens}
-    return {"original_run_id": run_id, "original_outcome": old_run["outcome"], "replay": replay}
+    return {"original_run_id": run_id, "original_outcome": old_run["outcome"], "replay": result_dict(result)}
 
 
 @app.get("/v1/stats")
