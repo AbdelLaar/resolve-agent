@@ -1,6 +1,6 @@
 import pytest
 
-from app.llm import AllProvidersFailed, LLMRouter, Message, ProviderError
+from app.llm import AllProvidersFailed, LLMRouter, Message, ProviderError, TimeBudgetExceeded
 from app.llm.mock import MockProvider
 
 
@@ -73,3 +73,40 @@ def test_factory_free_defaults_and_clear_errors(settings):
 def test_cost_is_computed():
     resp = LLMRouter([MockProvider()]).complete("sys", MSG, [])
     assert resp.cost_usd > 0
+
+
+class FakeClock:
+    """Time only moves when the router sleeps, so budget tests are instant and deterministic."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+
+
+def test_time_budget_stops_retries_instead_of_sleeping_past_the_deadline():
+    clock, p = FakeClock(), Flaky("a", failures=99)
+    router = LLMRouter([p], max_retries=5, backoff_base_s=10, sleep=clock.sleep, clock=clock)
+    with pytest.raises(TimeBudgetExceeded):
+        router.complete("sys", MSG, [], deadline=router.deadline(15))
+    assert p.calls == 2 and clock.now < 15  # retried once (slept 10s); the next 20s wait would overrun
+
+
+def test_spent_budget_skips_fallback_providers():
+    clock, b = FakeClock(), Flaky("b", failures=0)
+    router = LLMRouter([Flaky("a", 99, False), b], sleep=clock.sleep, clock=clock)
+    deadline = router.deadline(30)
+    clock.now = 31  # e.g. earlier agent steps of the same ticket used the whole budget
+    with pytest.raises(TimeBudgetExceeded):
+        router.complete("sys", MSG, [], deadline=deadline)
+    assert b.calls == 0
+
+
+def test_no_deadline_keeps_old_behaviour():
+    clock, p = FakeClock(), Flaky("a", failures=2)
+    resp = LLMRouter([p], backoff_base_s=10, sleep=clock.sleep, clock=clock).complete("sys", MSG, [])
+    assert resp.provider == "a" and p.calls == 3

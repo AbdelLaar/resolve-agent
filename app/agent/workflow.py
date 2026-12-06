@@ -21,7 +21,7 @@ from app.agent.context import SYSTEM_PROMPT, build_user_turn
 from app.agent.guardrails import detect_injection, redact_pii
 from app.agent.orders import OrderStore
 from app.config import Settings
-from app.llm import AllProvidersFailed, LLMRouter, Message, Usage
+from app.llm import AllProvidersFailed, LLMRouter, Message, TimeBudgetExceeded, Usage
 from app.observability.logging import run_id_var
 from app.observability.metrics import GUARDRAIL_EVENTS, TICKET_LATENCY, TICKETS
 from app.observability.tracing import Trace
@@ -117,15 +117,19 @@ class SupportWorkflow:
         history = [Message("user", build_user_turn(redacted, customer, tri))]
         usage, cost, provider, answer, forced_escalation = Usage(), 0.0, None, "", None
 
+        deadline = self.router.deadline(s.ticket_time_budget_s)
         step = 0
         for step in range(1, s.max_agent_steps + 1):  # noqa: B007 (step used after loop)
             with trace.span("llm_call", step=step) as span:
                 try:
-                    resp = self.router.complete(SYSTEM_PROMPT, history, tools.TOOL_SPECS, prefer=provider)
+                    resp = self.router.complete(
+                        SYSTEM_PROMPT, history, tools.TOOL_SPECS, prefer=provider, deadline=deadline
+                    )
                 except AllProvidersFailed as e:
                     span["error"] = str(e)
                     log.error("all providers failed", extra={"error": str(e)})
-                    forced_escalation = "llm_unavailable"
+                    timed_out = isinstance(e, TimeBudgetExceeded)
+                    forced_escalation = "time_budget_exceeded" if timed_out else "llm_unavailable"
                     break
                 span.update(
                     provider=resp.provider,

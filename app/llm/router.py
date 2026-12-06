@@ -5,6 +5,7 @@ concerns it handles:
 
 - Retries with exponential backoff + jitter, only for retryable errors (429/5xx/network).
 - Fallback: if a provider is down or keeps failing, move to the next in the chain.
+- Time budget: a caller-supplied deadline caps retries and fallbacks for one ticket.
 - Circuit breaker: after N consecutive failures, skip a provider for a cool-down period
   instead of paying its timeout on every request (protects p95 latency).
 - Stickiness: within one conversation, prefer the provider that produced the previous
@@ -31,6 +32,10 @@ class AllProvidersFailed(Exception):
     pass
 
 
+class TimeBudgetExceeded(AllProvidersFailed):
+    """The ticket's deadline passed: no further attempts, the caller should escalate."""
+
+
 class LLMRouter:
     def __init__(
         self,
@@ -55,6 +60,10 @@ class LLMRouter:
         self._failures: dict[str, int] = {}
         self._open_until: dict[str, float] = {}
 
+    def deadline(self, budget_s: float) -> float:
+        """Absolute deadline on the router's clock, to pass to complete(deadline=...)."""
+        return self._clock() + budget_s
+
     def _ordered(self, prefer: str | None) -> list[LLMProvider]:
         if not prefer:
             return self.providers
@@ -70,14 +79,25 @@ class LLMRouter:
             log.warning("circuit breaker opened", extra={"provider": name})
 
     def complete(
-        self, system: str, messages: list[Message], tools: list[ToolSpec], prefer: str | None = None
+        self,
+        system: str,
+        messages: list[Message],
+        tools: list[ToolSpec],
+        prefer: str | None = None,
+        deadline: float | None = None,
     ) -> LLMResponse:
         errors: list[str] = []
+
+        def out_of_time(extra_s: float = 0.0) -> bool:
+            return deadline is not None and self._clock() + extra_s >= deadline
+
         for provider in self._ordered(prefer):
             if self._breaker_open(provider.name):
                 errors.append(f"{provider.name}: circuit open")
                 continue
             for attempt in range(self.max_retries + 1):
+                if out_of_time():
+                    raise TimeBudgetExceeded("; ".join([*errors, "time budget exceeded"]))
                 start = time.perf_counter()
                 try:
                     resp = provider.complete(system, messages, tools)
@@ -85,8 +105,11 @@ class LLMRouter:
                     LLM_REQUESTS.labels(provider.name, "error").inc()
                     errors.append(f"{provider.name}#{attempt}: {e}")
                     log.warning("provider call failed", extra={"provider": provider.name, "error": str(e)})
+                    delay = self.backoff_base_s * 2**attempt + random.uniform(0, 0.1)
                     if e.retryable and attempt < self.max_retries:
-                        self._sleep(self.backoff_base_s * 2**attempt + random.uniform(0, 0.1))
+                        if out_of_time(delay):  # the wait alone would overrun the budget: stop now
+                            raise TimeBudgetExceeded("; ".join([*errors, "time budget exceeded"])) from e
+                        self._sleep(delay)
                         continue
                     break
                 resp.latency_ms = (time.perf_counter() - start) * 1000

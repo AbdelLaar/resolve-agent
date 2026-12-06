@@ -1,5 +1,5 @@
 from app.llm.base import LLMProvider, LLMResponse, Message, ProviderError, ToolCall, ToolSpec, Usage
-from app.llm.router import AllProvidersFailed, LLMRouter, build_router
+from app.llm.router import AllProvidersFailed, LLMRouter, TimeBudgetExceeded, build_router
 
 __all__ = [
     "AllProvidersFailed",
@@ -9,6 +9,7 @@ __all__ = [
     "Message",
     "ProviderError",
     "ToolCall",
+    "TimeBudgetExceeded",
     "ToolSpec",
     "Usage",
     "build_router",

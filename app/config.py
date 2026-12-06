@@ -34,6 +34,7 @@ class Settings:
     ollama_base_url: str
     # Agent behaviour
     max_agent_steps: int
+    ticket_time_budget_s: float
     max_tool_result_chars: int
     refund_auto_approve_limit: float
     # Security
@@ -64,6 +65,8 @@ def get_settings() -> Settings:
         ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
         ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
         max_agent_steps=int(os.getenv("MAX_AGENT_STEPS", "6")),
+        # Wall-clock budget for all model calls of one ticket; past it, stop retrying and escalate.
+        ticket_time_budget_s=float(os.getenv("TICKET_TIME_BUDGET_S", "30")),
         max_tool_result_chars=int(os.getenv("MAX_TOOL_RESULT_CHARS", "4000")),
         refund_auto_approve_limit=float(os.getenv("REFUND_AUTO_APPROVE_LIMIT", "50")),
         api_keys=_list("API_KEYS", ""),

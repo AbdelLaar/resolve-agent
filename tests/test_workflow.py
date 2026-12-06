@@ -55,3 +55,23 @@ def test_tool_executor_rejects_bad_arguments(settings, kb, store):
         ToolCall("2", "issue_refund", {"order_id": "ORD-1002", "amount": 9999, "reason": "x"}), ctx, 1000
     )
     assert not is_error and "rejected" in text  # over the order total
+
+
+def test_slow_model_escalates_when_ticket_time_budget_is_spent(settings, kb, store):
+    """Each call 'takes' 31s on a fake clock: the 30s budget is gone after step 1, so step 2 never runs."""
+    from app.agent.orders import OrderStore
+    from app.agent.workflow import SupportWorkflow
+    from app.llm.mock import MockProvider
+
+    clock = [0.0]
+
+    class Slow(MockProvider):
+        def complete(self, *a):
+            clock[0] += 31
+            return super().complete(*a)
+
+    router = LLMRouter([Slow()], clock=lambda: clock[0], sleep=lambda s: None)
+    wf = SupportWorkflow(router, kb, OrderStore.from_file(settings.orders_path), store, settings)
+    r = wf.handle("Where is ORD-1003?", "C-100")
+    assert r.outcome == "escalated"
+    assert "time_budget_exceeded" in str(store.get_run(r.run_id)["trace"])
