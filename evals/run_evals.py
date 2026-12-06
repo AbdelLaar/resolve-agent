@@ -26,6 +26,7 @@ from app.agent.workflow import SupportWorkflow
 from app.business.roi import ROIInputs, compute_roi, sensitivity, to_markdown
 from app.config import get_settings
 from app.llm import build_router
+from app.observability.logging import configure_logging
 from app.rag import KnowledgeBase
 from app.storage import Store
 
@@ -71,6 +72,7 @@ def main() -> int:
     args = p.parse_args()
 
     s = get_settings()
+    configure_logging(s.log_level)
     kb, router = KnowledgeBase.from_dir(s.kb_dir), build_router(s)
     cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))
     rows = []

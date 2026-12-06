@@ -30,10 +30,12 @@ class GeminiProvider:
         self.model = model
         if api_key:
             self.name = "gemini"
-            self.client = genai.Client(api_key=api_key)
+            self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30000))
         else:
             self.name = "vertex"
-            self.client = genai.Client(vertexai=True, project=project, location=location)
+            self.client = genai.Client(
+                vertexai=True, project=project, location=location, http_options=types.HttpOptions(timeout=30000)
+            )
 
     def _contents(self, messages: list[Message]) -> list[Any]:
         t = self._types
@@ -87,6 +89,9 @@ class GeminiProvider:
         except self._errors.APIError as e:
             retryable = e.code in (429, 500, 502, 503, 504)
             raise ProviderError(f"{self.name} {e.code}: {e.message}", retryable=retryable) from e
+
+        except Exception as e:  # no answer at all (timeout, network failure): worth retrying
+            raise ProviderError(f"{self.name} no response: {type(e).__name__}", retryable=True) from e
 
         candidate = resp.candidates[0] if resp.candidates else None
         if candidate is None or candidate.content is None:
