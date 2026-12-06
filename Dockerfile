@@ -16,7 +16,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080 \
     DB_PATH=/tmp/resolve.db
 # Never run as root in a container.
-RUN useradd --create-home --uid 10001 appuser
+# /data is where a mounted volume holds the database (docker-compose.yml). It must exist in the
+# image and belong to appuser: otherwise Docker creates it owned by root and the app can't write.
+RUN useradd --create-home --uid 10001 appuser && mkdir -p /data && chown appuser /data
 WORKDIR /srv
 COPY --from=builder /opt/venv /opt/venv
 COPY app ./app

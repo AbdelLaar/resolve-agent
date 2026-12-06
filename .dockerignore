@@ -10,3 +10,5 @@ evals/results
 infra
 docs
 tests
+private
+.vscode
