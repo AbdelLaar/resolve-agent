@@ -42,7 +42,7 @@ from app.business.roi import ROIInputs, compute_roi, sensitivity
 from app.config import BASE_DIR, get_settings
 from app.llm import build_router
 from app.observability.logging import configure_logging
-from app.rag import KnowledgeBase
+from app.rag import build_kb
 from app.storage import Store
 
 STATIC_DIR = BASE_DIR / "static"
@@ -57,7 +57,7 @@ async def lifespan(app: FastAPI):
     app.state.rate_windows = {}
     app.state.store = Store(s.db_path)
     app.state.orders = OrderStore.from_file(s.orders_path)
-    app.state.kb = KnowledgeBase.from_dir(s.kb_dir)
+    app.state.kb = build_kb(s)
     app.state.workflow = SupportWorkflow(build_router(s), app.state.kb, app.state.orders, app.state.store, s)
     yield
 

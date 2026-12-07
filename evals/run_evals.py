@@ -27,7 +27,7 @@ from app.business.roi import ROIInputs, compute_roi, sensitivity, to_markdown
 from app.config import get_settings
 from app.llm import build_router
 from app.observability.logging import configure_logging
-from app.rag import KnowledgeBase
+from app.rag import build_kb
 from app.storage import Store
 
 HERE = Path(__file__).parent
@@ -73,7 +73,7 @@ def main() -> int:
 
     s = get_settings()
     configure_logging(s.log_level)
-    kb, router = KnowledgeBase.from_dir(s.kb_dir), build_router(s)
+    kb, router = build_kb(s), build_router(s)
     cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))
     rows = []
     for case in cases:

@@ -32,6 +32,9 @@ class Settings:
     gemini_model: str
     ollama_model: str
     ollama_base_url: str
+    # Retrieval
+    retriever: str
+    embedding_model: str
     # Agent behaviour
     max_agent_steps: int
     ticket_time_budget_s: float
@@ -64,6 +67,8 @@ def get_settings() -> Settings:
         # 3B fits an 8 GB laptop on CPU. Use qwen2.5:7b or larger if you have 16 GB+ RAM or a GPU.
         ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
         ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
+        retriever=os.getenv("RETRIEVER", "bm25").strip().lower(),
+        embedding_model=os.getenv("EMBEDDING_MODEL", "nomic-embed-text"),
         max_agent_steps=int(os.getenv("MAX_AGENT_STEPS", "6")),
         # Wall-clock budget for all model calls of one ticket; past it, stop retrying and escalate.
         ticket_time_budget_s=float(os.getenv("TICKET_TIME_BUDGET_S", "30")),

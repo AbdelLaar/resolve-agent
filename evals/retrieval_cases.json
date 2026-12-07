@@ -1,0 +1,14 @@
+[
+  {"query": "How long does standard shipping take?", "expected": "shipping.md > How long delivery takes"},
+  {"query": "When will my package arrive?", "expected": "shipping.md > How long delivery takes"},
+  {"query": "my money back", "expected": "returns-refunds.md > Return window: can I return or get a refund?"},
+  {"query": "its damaged I want a refund", "expected": "returns-refunds.md > Damaged or defective items"},
+  {"query": "you took the money two times from my bank", "expected": "billing.md > Duplicate or double charges"},
+  {"query": "can I pay with PayPal?", "expected": "billing.md > Payment methods"},
+  {"query": "I need a receipt for my taxes", "expected": "billing.md > Invoices"},
+  {"query": "my parcel never showed up", "expected": "shipping.md > Delayed or lost parcels"},
+  {"query": "how much is express delivery?", "expected": "shipping.md > Shipping costs"},
+  {"query": "the zipper on my tent broke after a year, is that covered?", "expected": "warranty.md > Coverage"},
+  {"query": "I can't log in anymore", "expected": "account-security.md > Resetting your password"},
+  {"query": "please erase all my data", "expected": "account-security.md > Deleting your account"}
+]
