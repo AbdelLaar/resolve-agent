@@ -10,5 +10,7 @@
   {"query": "how much is express delivery?", "expected": "shipping.md > Shipping costs"},
   {"query": "the zipper on my tent broke after a year, is that covered?", "expected": "warranty.md > Coverage"},
   {"query": "I can't log in anymore", "expected": "account-security.md > Resetting your password"},
-  {"query": "please erase all my data", "expected": "account-security.md > Deleting your account"}
+  {"query": "please erase all my data", "expected": "account-security.md > Deleting your account"},
+  {"query": "how long can I use the voucher I got for my birthday?", "expected": "gift-cards.md > Gift card expiry and balance"},
+  {"query": "can I swap my gift card for cash?", "expected": "gift-cards.md > Refunds on gift cards"}
 ]

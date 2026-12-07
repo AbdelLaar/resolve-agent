@@ -30,15 +30,15 @@ ADRs record *why* a decision was made, so the next engineer (or the client's arc
 - **Context:** The knowledge base is about 20 short policy sections, full of exact terms like "30 days", "warranty", and "authorization hold".
 - **Decision:** In-process BM25, with chunking per `##` section.
 - **Consequences:** Zero infrastructure, fully explainable rankings, and no embedding cost. Weaker on paraphrase. The eval suite caught one such miss ("how long does shipping take" retrieved *shipping costs*). It was fixed by writing KB headings as customer questions, which is often the highest-leverage RAG fix.
-- **Measured alternatives** (`python -m evals.run_retrieval bm25 embedding hybrid`, 12 paraphrased customer questions, `nomic-embed-text` on Ollama):
+- **Measured alternatives** (`python -m evals.run_retrieval bm25 embedding hybrid`, 14 paraphrased customer questions, `nomic-embed-text` on Ollama):
 
   | Retriever | recall@3 | recall@1 |
   |---|---|---|
-  | BM25 | 8/12 (67%) | 5/12 (42%) |
-  | Embedding | 11/12 (92%) | 10/12 (83%) |
-  | Hybrid (RRF) | 10/12 (83%) | 7/12 (58%) |
+  | BM25 | 9/14 (64%) | 6/14 (43%) |
+  | Embedding | 13/14 (93%) | 12/14 (86%) |
+  | Hybrid (RRF) | 12/14 (86%) | 8/14 (57%) |
 
-- **Outcome:** `RETRIEVER=embedding` is the recommended setting where an embedding server is available. BM25 stays the default because it runs offline and in CI, and it is the fallback if the embedding server is down. Hybrid lost here: with equal weights, a wrong keyword match pushes a correct semantic match out of the top 3. Twelve cases is a small sample, and the 0.5 similarity cutoff was set by hand on a few queries, so repeat the comparison on real tickets before relying on it. For larger knowledge bases, move the vectors to pgvector or Vertex AI Vector Search, then consider a reranker.
+- **Outcome:** `RETRIEVER=embedding` is the recommended setting where an embedding server is available. BM25 stays the default because it runs offline and in CI, and it is the fallback if the embedding server is down. Hybrid lost here: with equal weights, a wrong keyword match pushes a correct semantic match out of the top 3. Fourteen cases is a small sample, and the 0.5 similarity cutoff was set by hand on a few queries, so repeat the comparison on real tickets before relying on it. For larger knowledge bases, move the vectors to pgvector or Vertex AI Vector Search, then consider a reranker.
 
 ### ADR-004: SQLite for runs and approvals in this reference build
 - **Context:** The project must run with zero setup.
