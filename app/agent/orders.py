@@ -55,3 +55,14 @@ class OrderStore:
         with self._lock:
             self._orders[order_id]["refunded"] = True
             self._orders[order_id]["refund_amount"] = amount
+
+    def update_shipping_address(self, order_id: str, customer_id: str | None, address: str) -> str | None:
+        """Change the delivery address of an order. Returns an error message, or None on success."""
+        with self._lock:  # check and change in one go, so the status can't change in between
+            order = self._orders.get(order_id.upper())
+            if not order or order["customer_id"] != customer_id:
+                return "order not found on this account"
+            if order["status"] != "processing":
+                return f"the order is already {order['status']}; the address can't be changed"
+            order["shipping_address"] = address
+        return None

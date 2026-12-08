@@ -220,6 +220,11 @@ def decide(approval_id: str, body: DecisionIn, request: Request, who: Auth) -> d
         if not order or not order["refund_eligible"]:
             reason = order.get("refund_ineligible_reason", "not eligible") if order else "order not found"
             raise HTTPException(409, f"cannot approve: {reason}. Reject this request instead.")
+    if body.approve and pending["kind"] == "address_change":
+        # Checks ownership and status again: the order may have shipped since the request.
+        p = pending["payload"]
+        if error := st.orders.update_shipping_address(p["order_id"], p["customer_id"], p["address"]):
+            raise HTTPException(409, f"cannot approve: {error}. Reject this request instead.")
     decided = st.store.decide_approval(approval_id, body.approve, who)
     if not decided:
         raise HTTPException(404, "approval not found or already decided")

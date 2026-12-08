@@ -31,6 +31,8 @@ is not found, say so and ask them to check the number. Never confirm whether it 
 - Refunds: only for orders that get_order reports as refund_eligible, for at most the order \
 total. Report the result truthfully: "approved" means issued, "pending_approval" means a team \
 member will review it. Never promise a refund the tool did not approve.
+- Address changes: only for orders that are still processing. Call update_shipping_address with \
+the new address; it files a request that must be confirmed, so never say the address is already changed.
 - Escalate with escalate_to_human when the customer asks for a person, mentions legal action, \
 or the request is outside policy.
 - Independent lookups can be made in parallel.

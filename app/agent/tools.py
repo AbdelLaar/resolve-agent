@@ -113,6 +113,31 @@ def issue_refund(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     }
 
 
+def update_shipping_address(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    """Never changes the address itself: it only files a request that has to be confirmed."""
+    order_id, address = args["order_id"].upper(), args["address"].strip()
+    order = ctx.orders.get_order(order_id, ctx.customer_id)
+    if order is None:
+        return {"status": "rejected", "error": "order not found on this account"}
+    if order["status"] != "processing":
+        return {"status": "rejected", "error": f"the order is already {order['status']}"}
+    if not address:
+        return {"status": "rejected", "error": "the new address is missing"}
+    if existing := ctx.store.find_pending_approval("address_change", order_id):
+        return {
+            "status": "pending_approval",
+            "approval_id": existing,  # links this run to the request, so the decision updates it too
+            "message": "An address change for this order is already waiting; no new request was created.",
+        }
+    payload = {"order_id": order_id, "address": address, "customer_id": order["customer_id"]}
+    approval_id = ctx.store.create_approval(ctx.run_id, "address_change", payload)
+    return {
+        "status": "pending_approval",
+        "approval_id": approval_id,
+        "message": "Not changed yet: the new address must be confirmed first.",
+    }
+
+
 def escalate_to_human(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     return {"status": "escalated", "handoff_id": "HO-" + uuid.uuid4().hex[:8].upper(), "priority": args["priority"]}
 
@@ -152,6 +177,20 @@ TOOLS: dict[str, Tool] = {
                 ),
             ),
             issue_refund,
+        ),
+        Tool(
+            ToolSpec(
+                "update_shipping_address",
+                "Request a new delivery address for an order that is still processing. The change only takes "
+                "effect after confirmation, so never tell the customer it is already done.",
+                _schema(
+                    {
+                        "order_id": {"type": "string"},
+                        "address": {"type": "string", "description": "Full new address, as the customer wrote it."},
+                    }
+                ),
+            ),
+            update_shipping_address,
         ),
         Tool(
             ToolSpec(

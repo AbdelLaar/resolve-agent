@@ -121,3 +121,30 @@ def test_ticket_stream_sends_live_events_then_the_result(client):
         streamed = "".join(e["text"] for e in events if e["type"] == "text")
         assert done["outcome"] == "resolved" and streamed.strip() == done["answer"].strip()
         assert c.get(f"/v1/runs/{done['run_id']}").status_code == 200  # stored like any ticket
+
+
+ADDRESS_1005 = {"message": "Change the address of ORD-1005 to Lindenweg 4, 50667 Cologne", "customer_id": "C-100"}
+
+
+def test_address_changes_only_after_confirmation(client):
+    with client() as c:
+        orders = c.app.state.orders
+        first, repeat = (c.post("/v1/tickets", json=ADDRESS_1005).json() for _ in range(2))
+        assert first["outcome"] == repeat["outcome"] == "pending_approval"
+        assert "shipping_address" not in orders.get_order("ORD-1005", "C-100")  # only requested so far
+        [request] = [a for a in c.get("/v1/approvals").json() if a["kind"] == "address_change"]
+        assert c.post(f"/v1/approvals/{request['id']}", json={"approve": True}).status_code == 200
+        assert orders.get_order("ORD-1005", "C-100")["shipping_address"] == "Lindenweg 4, 50667 Cologne"
+        for run in (first, repeat):  # the decision reaches both runs
+            assert c.get(f"/v1/runs/{run['run_id']}").json()["outcome"] == "approved"
+
+
+def test_address_change_is_refused_if_the_order_shipped_meanwhile(client):
+    with client() as c:
+        c.post("/v1/tickets", json=ADDRESS_1005)
+        [request] = [a for a in c.get("/v1/approvals").json() if a["kind"] == "address_change"]
+        c.app.state.orders._orders["ORD-1005"]["status"] = "shipped"
+        r = c.post(f"/v1/approvals/{request['id']}", json={"approve": True})
+        assert r.status_code == 409 and "already shipped" in r.json()["detail"]
+        assert "shipping_address" not in c.app.state.orders.get_order("ORD-1005", "C-100")
+        assert c.post(f"/v1/approvals/{request['id']}", json={"approve": False}).json()["status"] == "rejected"

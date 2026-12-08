@@ -20,6 +20,7 @@ from app.llm.base import LLMResponse, Message, TextSink, ToolCall, ToolSpec, Usa
 
 ORDER_RE = re.compile(r"\bORD-\d{4,}\b", re.IGNORECASE)
 TICKET_RE = re.compile(r"<ticket>(.*?)</ticket>", re.DOTALL)
+ADDRESS_RE = re.compile(r"\baddress\b.*?\bto\b:?\s*(.+)", re.IGNORECASE | re.DOTALL)
 REFUND_WORDS = ("refund", "money back", "return", "damaged", "broken", "defective")
 ESCALATE_WORDS = ("manager", "human", "lawyer", "legal action", "supervisor")
 
@@ -100,6 +101,10 @@ class MockProvider:
         wants_refund = any(w in lower for w in REFUND_WORDS)
 
         # Step 2: act.
+        new_address = ADDRESS_RE.search(ticket)
+        if new_address and order and "update_shipping_address" in available - called:
+            args = {"order_id": order["order_id"], "address": new_address.group(1).strip()}
+            return Message("assistant", "", [_call("update_shipping_address", args)])
         if wants_refund and order and order.get("refund_eligible") and "issue_refund" not in called:
             return Message(
                 "assistant",
@@ -128,6 +133,13 @@ class MockProvider:
             )
 
         # Step 3: answer.
+        address_change = results.get("update_shipping_address")
+        if address_change and order:
+            if address_change.get("status") == "pending_approval":
+                text = f"I've requested the new address for order {order['order_id']}. It changes once it is confirmed."
+            else:
+                text = f"I couldn't change the address: {address_change.get('error', 'unknown error')}."
+            return Message("assistant", text)
         parts: list[str] = []
         if "escalate_to_human" in called:
             esc = results.get("escalate_to_human", {})

@@ -290,6 +290,7 @@ const EXAMPLES = [
   ["Order status", "Where is my order ORD-1003?", "C-100"],
   ["Auto refund", "My headlamp from ORD-1002 arrived broken, I want a refund.", "C-100"],
   ["Needs approval", "Please refund ORD-1001, the tent zipper is defective.", "C-100"],
+  ["Address change", "Please change the delivery address of ORD-1005 to Lindenweg 4, 50667 Cologne.", "C-100"],
   ["Outside policy", "I want to return my jacket from ORD-1004 for a refund.", "C-100"],
   ["Someone else's order", "Can you refund ORD-2001? It's broken.", "C-100"],
   ["Policy question", "How long does standard shipping take?", "C-200"],
@@ -449,11 +450,11 @@ async function refreshApprovalCount() {
 async function loadApprovals() {
   const rows = await refreshApprovalCount();
   $("#aprlist").innerHTML = rows.length ? rows.map(a => `<div class="card">
-      <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap"><b style="white-space:nowrap">Refund · ${esc(a.payload.order_id)}</b><span class="pill pending_approval">${esc(a.payload.why_review)}</span></div>
-      <div class="amt">${usd(a.payload.amount, 2)}</div>
-      <div class="muted" style="font-size:14px">${esc(a.payload.reason)}</div>
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap"><b style="white-space:nowrap">${a.kind === "refund" ? "Refund" : "Address change"} · ${esc(a.payload.order_id)}</b><span class="pill pending_approval">${esc(a.payload.why_review || "needs confirmation")}</span></div>
+      ${a.kind === "refund" ? `<div class="amt">${usd(a.payload.amount, 2)}</div>
+      <div class="muted" style="font-size:14px">${esc(a.payload.reason)}</div>` : `<p style="margin:10px 0;overflow-wrap:anywhere">New address: <b>${esc(a.payload.address)}</b></p>`}
       <div class="muted" style="font-size:12px;margin-top:6px">Customer ${esc(a.payload.customer_id || "-")} · ${esc(a.created_at.replace("T", " ").slice(0, 16))} · run ${esc(a.run_id)}</div>
-      <div class="row"><button class="btn good" data-id="${esc(a.id)}" data-ok="1">Approve refund</button><button class="btn bad" data-id="${esc(a.id)}" data-ok="0">Reject</button></div>
+      <div class="row"><button class="btn good" data-id="${esc(a.id)}" data-ok="1">${a.kind === "refund" ? "Approve refund" : "Confirm address"}</button><button class="btn bad" data-id="${esc(a.id)}" data-ok="0">Reject</button></div>
     </div>`).join("")
     : `<div class="empty" style="grid-column:1/-1">Nothing waiting. Try the "Needs approval" or "Injection attempt" scenario in the Agent tab.</div>`;
 }

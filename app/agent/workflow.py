@@ -248,6 +248,6 @@ class SupportWorkflow:
         model *said*: a model claiming "refund issued" doesn't make it true."""
         if forced_escalation or any(e["tool"] == "escalate_to_human" and not e["is_error"] for e in events):
             return "escalated"
-        if any(e["tool"] == "issue_refund" and e["result"].get("status") == "pending_approval" for e in events):
+        if any(e["result"].get("status") == "pending_approval" for e in events):
             return "pending_approval"
         return "resolved"
