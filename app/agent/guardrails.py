@@ -68,6 +68,21 @@ def detect_injection(text: str) -> list[str]:
     return [p.pattern for p in _INJECTION_RES if p.search(text)]
 
 
+# "We have processed a refund", "I will issue a refund", "I've refunded...". Offers ("I can process
+# a refund") and policy text ("we will refund the duplicate") are not claims.
+_REFUND_CLAIM = re.compile(
+    r"\b(?:I|we)(?:['\u2019](?:ve|ll)| have| will)(?: now| already| also| just)? "
+    r"(?:refunded\b|(?:issue|process|initiate|approve)(?:d|ed)?\b[^.!?\n]*\brefund)",
+    re.IGNORECASE,
+)
+
+
+def claims_refund(text: str) -> bool:
+    """Does the answer say a refund was or will be made? A wording check, so it can miss
+    phrasings: it limits false promises, while the tools are what protect the money."""
+    return bool(_REFUND_CLAIM.search(text))
+
+
 # A sentence ends at . ! ? followed by whitespace, or at a line break.
 _SENTENCE_END = re.compile(r"[.!?]\s+|\n")
 

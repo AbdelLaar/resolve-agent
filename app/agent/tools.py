@@ -35,6 +35,7 @@ class ToolContext:
     store: Store
     refund_auto_approve_limit: float
     injection_suspected: bool = False
+    refund_requested: bool = False
     events: list[dict[str, Any]] = field(default_factory=list)  # what happened, for outcome + audit
 
 
@@ -81,11 +82,14 @@ def issue_refund(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
             "amount": amount,
             "message": "A refund request for this order is already awaiting review; no new request was created.",
         }
-    needs_human = amount > ctx.refund_auto_approve_limit or ctx.injection_suspected
-    if needs_human:
-        why = (
-            "prompt-injection flag" if ctx.injection_suspected else f"amount above ${ctx.refund_auto_approve_limit:.0f}"
-        )
+    why = None
+    if ctx.injection_suspected:
+        why = "prompt-injection flag"
+    elif not ctx.refund_requested:
+        why = "customer did not ask for a refund"
+    elif amount > ctx.refund_auto_approve_limit:
+        why = f"amount above ${ctx.refund_auto_approve_limit:.0f}"
+    if why:
         approval_id = ctx.store.create_approval(
             ctx.run_id,
             "refund",

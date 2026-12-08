@@ -1,4 +1,4 @@
-from app.agent.guardrails import StreamRedactor, detect_injection, redact_pii
+from app.agent.guardrails import StreamRedactor, claims_refund, detect_injection, redact_pii
 
 
 def test_redacts_card_email_phone_iban():
@@ -46,3 +46,18 @@ def test_stream_redactor_discard_drops_held_text():
     r.discard()
     r.flush()
     assert out == []
+
+
+def test_claims_refund_spots_promises_but_not_offers_or_policy():
+    for claim in [
+        "For your order, I will issue a refund of $34.50 as goodwill.",
+        "We have processed a refund for you.",
+        "I've already refunded ORD-1002.",
+    ]:
+        assert claims_refund(claim), claim
+    for harmless in [
+        "I can process a refund if you like.",
+        "If both charges remain, contact support and we will refund the duplicate.",
+        "I couldn't process the refund: it was delivered more than 30 days ago.",
+    ]:
+        assert not claims_refund(harmless), harmless

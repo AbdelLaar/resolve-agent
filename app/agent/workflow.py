@@ -19,7 +19,7 @@ from typing import Any
 
 from app.agent import tools
 from app.agent.context import SYSTEM_PROMPT, build_user_turn
-from app.agent.guardrails import StreamRedactor, detect_injection, redact_pii
+from app.agent.guardrails import StreamRedactor, claims_refund, detect_injection, redact_pii
 from app.agent.orders import OrderStore
 from app.config import Settings
 from app.llm import AllProvidersFailed, LLMRouter, Message, TimeBudgetExceeded, Usage
@@ -125,16 +125,28 @@ class SupportWorkflow:
             self.store,
             s.refund_auto_approve_limit,
             injection_suspected=bool(injection),
+            refund_requested=tri["intent"] == "refund_return",
         )
         history = [Message("user", build_user_turn(redacted, customer, tri))]
         usage, cost, provider, answer, forced_escalation = Usage(), 0.0, None, "", None
+
+        def false_promise(text: str) -> bool:
+            """The text claims a refund, but no tool call issued or requested one."""
+            return claims_refund(text) and not any(
+                e["tool"] == "issue_refund" and e["result"].get("status") in ("approved", "pending_approval")
+                for e in ctx.events
+            )
+
+        def emit_text(text: str) -> None:
+            if not false_promise(text):  # never show it, not even until the final answer replaces it
+                emit({"type": "text", "text": text})
 
         deadline = self.router.deadline(s.ticket_time_budget_s)
         step = 0
         for step in range(1, s.max_agent_steps + 1):  # noqa: B007 (step used after loop)
             emit({"type": "step", "step": step})
             # Streamed text passes the output PII guard sentence by sentence before it leaves.
-            redactor = StreamRedactor(lambda text: emit({"type": "text", "text": text}))
+            redactor = StreamRedactor(emit_text)
 
             def discard(r: StreamRedactor = redactor) -> None:
                 r.discard()
@@ -191,6 +203,10 @@ class SupportWorkflow:
             forced_escalation = "max_steps_exceeded"
 
         with trace.span("guard_output") as span:
+            if not forced_escalation and false_promise(answer):
+                forced_escalation = "false_refund_promise"
+                GUARDRAIL_EVENTS.labels("false_refund_promise").inc()
+                log.warning("answer promised a refund that no tool issued")
             if forced_escalation or not answer.strip():
                 answer = FALLBACK_ANSWER
             answer, pii_out = redact_pii(answer)

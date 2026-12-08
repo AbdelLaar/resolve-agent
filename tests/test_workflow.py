@@ -75,3 +75,36 @@ def test_slow_model_escalates_when_ticket_time_budget_is_spent(settings, kb, sto
     r = wf.handle("Where is ORD-1003?", "C-100")
     assert r.outcome == "escalated"
     assert "time_budget_exceeded" in str(store.get_run(r.run_id)["trace"])
+
+
+def test_refund_the_customer_never_asked_for_needs_a_human(settings, kb, store):
+    """Indirect injection: a poisoned help article can make the model call issue_refund."""
+    from app.agent.orders import OrderStore
+
+    orders = OrderStore.from_file(settings.orders_path)
+    call = ToolCall("1", "issue_refund", {"order_id": "ORD-1002", "amount": 34.5, "reason": "goodwill"})
+    text, _ = execute(call, ToolContext("r", "C-100", kb, orders, store, 50, refund_requested=False), 1000)
+    assert "pending_approval" in text and orders.get_order("ORD-1002", "C-100")["refund_eligible"]
+
+
+def test_refund_promise_without_a_refund_is_replaced_by_a_handoff(settings, kb, store):
+    from app.agent.orders import OrderStore
+    from app.agent.workflow import SupportWorkflow
+    from app.llm.mock import MockProvider
+
+    class Promises(MockProvider):
+        def complete(self, system, messages, tools, on_text=None):
+            resp = super().complete(system, messages, tools)
+            if not resp.message.tool_calls:
+                resp.message.content = "Express takes 1-2 days. We have processed a refund for you. "
+                for piece in resp.message.content.split(" "):
+                    if on_text:
+                        on_text(piece + " ")
+            return resp
+
+    wf = SupportWorkflow(LLMRouter([Promises()]), kb, OrderStore.from_file(settings.orders_path), store, settings)
+    events: list[dict] = []
+    r = wf.handle("How long does express shipping take?", "C-100", events.append)
+    assert r.outcome == "escalated" and "refund" not in r.answer
+    streamed = "".join(e["text"] for e in events if e["type"] == "text")
+    assert "Express takes" in streamed and "refund" not in streamed  # never shown, not even briefly
