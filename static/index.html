@@ -310,6 +310,7 @@ $("#examples").addEventListener("click", e => {
 
 const SPAN = {
   guard_input: ["Input guardrails", "guard"], triage: ["Triage", "guard"], guard_output: ["Output guardrails", "guard"],
+  handoff: ["Handoff summary", "guard"],
   llm_call: ["Model call", "llm"],
 };
 function spanInfo(s) {
@@ -350,6 +351,7 @@ function renderTrace(spans) {
 }
 
 function renderRun(run) {
+  const handoff = run.trace.spans.find(s => s.name === "handoff")?.attributes.summary;
   const tokens = (run.input_tokens || 0) + (run.output_tokens || 0);
   const cust = {"C-100": "Alex (C-100)", "C-200": "Sam (C-200)"}[run.customer_id] || "Visitor";
   return `<div class="card">
@@ -360,6 +362,8 @@ function renderRun(run) {
       <div class="msg cust"><small>${esc(cust)} · as sent to the model, personal data redacted</small>${esc(unescapeTicket(run.ticket))}</div>
       <div class="msg agent"><small>Resolve agent</small>${rich(run.answer)}</div>
     </div>
+    ${handoff ? `<div style="margin-top:14px;padding:12px 14px;border:1px solid var(--line);border-radius:8px;font-size:14px;overflow-wrap:anywhere">
+      <b>For the support agent</b><ul style="margin:6px 0 0;padding-left:18px">${handoff.map(x => `<li>${esc(unescapeTicket(x))}</li>`).join("")}</ul></div>` : ""}
     <div class="facts">
       <div><b>${usd(run.cost_usd, 4)}</b><span>model cost</span></div>
       <div><b>${ms(run.latency_ms)}</b><span>end to end</span></div>

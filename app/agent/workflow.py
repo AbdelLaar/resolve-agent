@@ -20,6 +20,7 @@ from typing import Any
 from app.agent import tools
 from app.agent.context import SYSTEM_PROMPT, build_user_turn
 from app.agent.guardrails import StreamRedactor, claims_refund, detect_injection, redact_pii
+from app.agent.handoff import handoff_summary
 from app.agent.orders import OrderStore
 from app.config import Settings
 from app.llm import AllProvidersFailed, LLMRouter, Message, TimeBudgetExceeded, Usage
@@ -207,12 +208,17 @@ class SupportWorkflow:
                 forced_escalation = "false_refund_promise"
                 GUARDRAIL_EVENTS.labels("false_refund_promise").inc()
                 log.warning("answer promised a refund that no tool issued")
-            if forced_escalation or not answer.strip():
+            if not forced_escalation and not answer.strip():
+                forced_escalation = "empty_answer"
+            if forced_escalation:
                 answer = FALLBACK_ANSWER
             answer, pii_out = redact_pii(answer)
             span.update(pii_redacted=pii_out, forced_escalation=forced_escalation)
 
         outcome = self._outcome(ctx.events, forced_escalation)
+        if outcome == "escalated":
+            with trace.span("handoff") as span:
+                span["summary"] = handoff_summary(redacted, tri["order_ids"], ctx.events, forced_escalation)
         latency_ms = trace.elapsed_ms
         TICKETS.labels(outcome, tri["intent"]).inc()
         TICKET_LATENCY.observe(latency_ms / 1000)
