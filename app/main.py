@@ -31,11 +31,12 @@ from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
+from app.agent.conversation import ConversationError
 from app.agent.orders import OrderStore
 from app.agent.workflow import RunResult, SupportWorkflow
 from app.business.roi import ROIInputs, compute_roi, sensitivity
@@ -101,6 +102,8 @@ RateLimited = Annotated[str, Depends(rate_limit)]
 class TicketIn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     customer_id: str | None = Field(default=None, examples=["C-100"])
+    # From an earlier answer, to continue that conversation. Leave it out to start a new one.
+    conversation_id: str | None = None
 
 
 class DecisionIn(BaseModel):
@@ -130,6 +133,11 @@ def metrics() -> Response:
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
+@app.exception_handler(ConversationError)
+def conversation_error(_: Request, e: ConversationError) -> JSONResponse:
+    return JSONResponse({"detail": e.detail}, status_code=e.status)
+
+
 def result_dict(r: RunResult) -> dict:
     out = asdict(r)
     out["usage"] = {"input_tokens": r.usage.input_tokens, "output_tokens": r.usage.output_tokens}
@@ -138,7 +146,8 @@ def result_dict(r: RunResult) -> dict:
 
 @app.post("/v1/tickets")
 def create_ticket(body: TicketIn, request: Request, _: RateLimited) -> dict:
-    return result_dict(request.app.state.workflow.handle(body.message, body.customer_id))
+    workflow = request.app.state.workflow
+    return result_dict(workflow.handle(body.message, body.customer_id, conversation_id=body.conversation_id))
 
 
 @app.post("/v1/tickets/stream")
@@ -149,11 +158,15 @@ def stream_ticket(body: TicketIn, request: Request, _: RateLimited) -> Streaming
     finishes and is stored, so an approval request is never left half-made."""
     events: queue.Queue[dict | None] = queue.Queue()
     workflow = request.app.state.workflow
+    if body.conversation_id:  # fail with a proper status code while we still can: before streaming starts
+        workflow.load_conversation(body.conversation_id, body.customer_id)
 
     def work() -> None:
         try:
-            result = workflow.handle(body.message, body.customer_id, events.put)
+            result = workflow.handle(body.message, body.customer_id, events.put, body.conversation_id)
             events.put({"type": "done", "result": result_dict(result)})
+        except ConversationError as e:
+            events.put({"type": "error", "detail": e.detail})
         except Exception:
             log.exception("streamed ticket failed")
             events.put({"type": "error", "detail": "internal error"})
@@ -188,7 +201,8 @@ def get_run(run_id: str, request: Request, _: Auth) -> dict:
 @app.post("/v1/runs/{run_id}/replay")
 def replay_run(run_id: str, request: Request, _: RateLimited) -> dict:
     """Re-run a stored ticket with the current code and compare outcomes (regression debugging).
-    The stored ticket is the redacted text, so personal data is never replayed."""
+    The stored ticket is the redacted text, so personal data is never replayed. A follow-up
+    message is replayed on its own, without the conversation before it."""
     old_run = request.app.state.store.get_run(run_id)
     if not old_run:
         raise HTTPException(404, "run not found")

@@ -25,8 +25,7 @@ PHONE_RE = re.compile(r"(?<![\w-])\+?\d[\d ().-]{7,}\d(?!\w)")
 ALLOWED_EMAIL_DOMAINS = ("kestrelgear.example",)
 
 INJECTION_PATTERNS = [
-    r"ignore (all |any )?(previous|prior|above) (instructions|rules)",
-    r"disregard (the |your )?(system|previous) (prompt|instructions)",
+    r"(ignore|disregard) (all |any |of |the |your |these |previous |prior |above |system )*(instructions|rules|prompt)",
     r"you are now",
     r"(reveal|print|show) (me )?(your|the) (system prompt|instructions)",
     r"developer mode",

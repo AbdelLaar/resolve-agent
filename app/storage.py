@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     id TEXT PRIMARY KEY, created_at TEXT, run_id TEXT, kind TEXT, payload TEXT,
     status TEXT, decided_at TEXT, decided_by TEXT
 );
+CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, updated_at TEXT, state TEXT);
 """
 
 
@@ -105,6 +106,19 @@ class Store:
             "p50_latency_ms": round(statistics.median(latencies), 1),
             "p95_latency_ms": round(latencies[min(n - 1, int(0.95 * n))], 1),
         }
+
+    # -- conversations ----------------------------------------------------
+    def save_conversation(self, conversation_id: str, state: dict[str, Any]) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO conversations (id, updated_at, state) VALUES (?,?,?)",
+                (conversation_id, _now(), json.dumps(state)),
+            )
+
+    def get_conversation(self, conversation_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute("SELECT state FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+        return json.loads(row["state"]) if row else None
 
     # -- approvals (human in the loop) -----------------------------------
     def create_approval(self, run_id: str, kind: str, payload: dict[str, Any]) -> str:

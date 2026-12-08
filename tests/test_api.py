@@ -148,3 +148,12 @@ def test_address_change_is_refused_if_the_order_shipped_meanwhile(client):
         assert r.status_code == 409 and "already shipped" in r.json()["detail"]
         assert "shipping_address" not in c.app.state.orders.get_order("ORD-1005", "C-100")
         assert c.post(f"/v1/approvals/{request['id']}", json={"approve": False}).json()["status"] == "rejected"
+
+
+def test_conversation_over_http_and_stream(client):
+    with client() as c:
+        first = c.post("/v1/tickets", json={"message": "Where is ORD-1003?", "customer_id": "C-100"}).json()
+        follow_up = {"message": "And ORD-1005?", "conversation_id": first["conversation_id"]}
+        assert '"type": "done"' in c.post("/v1/tickets/stream", json={**follow_up, "customer_id": "C-100"}).text
+        for path in ("/v1/tickets", "/v1/tickets/stream"):
+            assert c.post(path, json={**follow_up, "customer_id": "C-200"}).status_code == 404

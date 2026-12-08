@@ -12,13 +12,15 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from app.agent import tools
 from app.agent.context import SYSTEM_PROMPT, build_user_turn
+from app.agent.conversation import Conversation, ConversationError
 from app.agent.guardrails import StreamRedactor, claims_refund, detect_injection, redact_pii
 from app.agent.handoff import handoff_summary
 from app.agent.orders import OrderStore
@@ -73,28 +75,56 @@ class RunResult:
     latency_ms: float
     tools_called: list[str] = field(default_factory=list)
     trace: list[dict[str, Any]] = field(default_factory=list)
+    conversation_id: str = ""  # send it with the next message to continue
 
 
 class SupportWorkflow:
     def __init__(self, router: LLMRouter, kb: KnowledgeBase, orders: OrderStore, store: Store, settings: Settings):
         self.router, self.kb, self.orders, self.store, self.settings = router, kb, orders, store, settings
+        self._busy: set[str] = set()  # conversations being answered (per replica, like the rate limiter)
+        self._busy_lock = threading.Lock()
+
+    def load_conversation(self, conversation_id: str, customer_id: str | None) -> Conversation:
+        """Raises ConversationError if this customer can't continue the conversation."""
+        state = self.store.get_conversation(conversation_id)
+        if not state or state["customer_id"] != customer_id:  # same answer for both: don't reveal that it exists
+            raise ConversationError(404, "conversation not found")
+        if len(state["turns"]) >= self.settings.max_conversation_turns:
+            raise ConversationError(409, "this conversation has reached its limit, please start a new one")
+        return Conversation(**state)
 
     def handle(
-        self, message: str, customer_id: str | None = None, on_event: Callable[[dict], None] | None = None
+        self,
+        message: str,
+        customer_id: str | None = None,
+        on_event: Callable[[dict], None] | None = None,
+        conversation_id: str | None = None,
     ) -> RunResult:
         """Handle one ticket. on_event, if given, receives live progress events (used for
         streaming to the UI): step, text (redacted answer pieces), discard, tool."""
         run_id = uuid.uuid4().hex[:12]
+        key = conversation_id or run_id  # a conversation is named after its first run
+        with self._busy_lock:
+            if key in self._busy:
+                raise ConversationError(409, "the previous message is still being answered")
+            self._busy.add(key)
         token = run_id_var.set(run_id)
         try:
-            return self._handle(run_id, message, customer_id, on_event)
+            convo = (
+                self.load_conversation(conversation_id, customer_id)
+                if conversation_id
+                else Conversation(run_id, customer_id)
+            )
+            return self._handle(run_id, message, convo, on_event)
         finally:
             run_id_var.reset(token)
+            with self._busy_lock:
+                self._busy.discard(key)
 
     def _handle(
-        self, run_id: str, message: str, customer_id: str | None, on_event: Callable[[dict], None] | None
+        self, run_id: str, message: str, convo: Conversation, on_event: Callable[[dict], None] | None
     ) -> RunResult:
-        s = self.settings
+        s, customer_id = self.settings, convo.customer_id
 
         def emit(event: dict) -> None:
             if on_event:
@@ -117,6 +147,11 @@ class SupportWorkflow:
             tri = triage(redacted)
             span.update(tri)
 
+        # Facts about the whole conversation, not just this message (see conversation.py).
+        convo.injection_suspected |= bool(injection)
+        convo.refund_requested |= tri["intent"] == "refund_return"
+        convo.order_ids = sorted({*convo.order_ids, *tri["order_ids"]})
+
         customer = self.orders.get_customer(customer_id)
         ctx = tools.ToolContext(
             run_id,
@@ -125,17 +160,18 @@ class SupportWorkflow:
             self.orders,
             self.store,
             s.refund_auto_approve_limit,
-            injection_suspected=bool(injection),
-            refund_requested=tri["intent"] == "refund_return",
+            injection_suspected=convo.injection_suspected,
+            refund_requested=convo.refund_requested,
         )
-        history = [Message("user", build_user_turn(redacted, customer, tri))]
+        user_turn = build_user_turn(redacted, customer, tri)
+        history = [*convo.history(), Message("user", user_turn)]
         usage, cost, provider, answer, forced_escalation = Usage(), 0.0, None, "", None
 
         def false_promise(text: str) -> bool:
             """The text claims a refund, but no tool call issued or requested one."""
             return claims_refund(text) and not any(
                 e["tool"] == "issue_refund" and e["result"].get("status") in ("approved", "pending_approval")
-                for e in ctx.events
+                for e in convo.events + ctx.events
             )
 
         def emit_text(text: str) -> None:
@@ -218,7 +254,9 @@ class SupportWorkflow:
         outcome = self._outcome(ctx.events, forced_escalation)
         if outcome == "escalated":
             with trace.span("handoff") as span:
-                span["summary"] = handoff_summary(redacted, tri["order_ids"], ctx.events, forced_escalation)
+                span["summary"] = handoff_summary(
+                    redacted, convo.order_ids, convo.events + ctx.events, forced_escalation
+                )
         latency_ms = trace.elapsed_ms
         TICKETS.labels(outcome, tri["intent"]).inc()
         TICKET_LATENCY.observe(latency_ms / 1000)
@@ -234,6 +272,7 @@ class SupportWorkflow:
             round(latency_ms, 1),
             [e["tool"] for e in ctx.events],
             trace.spans,
+            convo.id,
         )
         self.store.save_run(
             {
@@ -249,9 +288,12 @@ class SupportWorkflow:
                 "output_tokens": usage.output_tokens,
                 "cost_usd": result.cost_usd,
                 "latency_ms": result.latency_ms,
-                "trace": {"spans": trace.spans, "tool_events": ctx.events},
+                "trace": {"spans": trace.spans, "tool_events": ctx.events, "conversation_id": convo.id},
             }
         )
+        convo.turns.append({"user": user_turn, "assistant": answer})  # the answer the customer saw
+        convo.events += ctx.events
+        self.store.save_conversation(convo.id, asdict(convo))
         log.info(
             "ticket handled",
             extra={

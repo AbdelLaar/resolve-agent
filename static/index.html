@@ -178,10 +178,10 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tbody tr.sel{bac
           <label><input type="radio" name="cust" value="C-200"><b>Sam</b>Standard · owns ORD-2001</label>
           <label><input type="radio" name="cust" value=""><b>Visitor</b>Not signed in · no orders</label>
         </div>
-        <label class="f" for="msg">Ticket</label>
+        <label class="f" for="msg" id="msglabel">Ticket</label>
         <textarea id="msg">Where is my order ORD-1003?</textarea>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:12px;flex-wrap:wrap">
-          <button class="btn" id="send">Send to agent</button><span class="muted" style="font-size:13px">Ctrl + Enter</span>
+          <button class="btn" id="send">Send to agent</button><button class="btn ghost" id="newticket" hidden>New ticket</button><span class="muted" style="font-size:13px">Ctrl + Enter</span>
         </div>
         <label class="f">Try a scenario</label>
         <div class="ex" id="examples"></div>
@@ -303,6 +303,7 @@ $("#examples").innerHTML = EXAMPLES.map(([tag, text], i) =>
 $("#examples").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
   const [, text, cust] = EXAMPLES[b.dataset.i];
+  setConvo(null);  // a scenario is always a new ticket
   $("#msg").value = text;
   document.querySelector(`input[name=cust][value="${cust}"]`).checked = true;
   $("#msg").focus();
@@ -350,7 +351,7 @@ function renderTrace(spans) {
       <span>Click a step for its full data.</span></div></div>`;
 }
 
-function renderRun(run) {
+function renderRun(run, earlier = []) {
   const handoff = run.trace.spans.find(s => s.name === "handoff")?.attributes.summary;
   const tokens = (run.input_tokens || 0) + (run.output_tokens || 0);
   const cust = {"C-100": "Alex (C-100)", "C-200": "Sam (C-200)"}[run.customer_id] || "Visitor";
@@ -359,6 +360,8 @@ function renderRun(run) {
       <div>${pill(run.outcome)} <span class="muted" style="font-size:13px;margin-left:6px">${esc(run.intent)} · run ${esc(run.id)}</span></div>
       <span class="muted" style="font-size:13px">${esc(run.provider || "no provider")}</span></div>
     <div class="thread">
+      ${earlier.map(t => `<div class="msg cust"><small>${esc(cust)}</small>${esc(unescapeTicket(t.ticket))}</div>
+        <div class="msg agent"><small>Resolve agent</small>${rich(t.answer)}</div>`).join("")}
       <div class="msg cust"><small>${esc(cust)} · as sent to the model, personal data redacted</small>${esc(unescapeTicket(run.ticket))}</div>
       <div class="msg agent"><small>Resolve agent</small>${rich(run.answer)}</div>
     </div>
@@ -376,6 +379,16 @@ function renderRun(run) {
   </div>`;
 }
 
+/* The open conversation: its id and the messages so far. null = the next message starts a new one. */
+let convo = null;
+function setConvo(next) {
+  convo = next;
+  $("#msglabel").textContent = convo ? "Reply in this conversation" : "Ticket";
+  $("#newticket").hidden = !convo;
+}
+$("#newticket").addEventListener("click", () => { setConvo(null); $("#result").innerHTML = ""; $("#msg").value = ""; $("#msg").focus(); });
+document.querySelectorAll("input[name=cust]").forEach(r => r.addEventListener("change", () => setConvo(null)));
+
 async function send() {
   const btn = $("#send"), message = $("#msg").value.trim();
   if (!message) return;
@@ -384,7 +397,7 @@ async function send() {
     const customer_id = document.querySelector("input[name=cust]:checked").value || null;
     $("#result").innerHTML = `<div class="card"><div class="thread"><div class="msg agent live" aria-live="polite">
       <small id="live-status">Resolve agent · reading the ticket…</small><span id="live-text"></span><span class="caret"></span></div></div></div>`;
-    const res = await request("/v1/tickets/stream", {method: "POST", body: JSON.stringify({message, customer_id})});
+    const res = await request("/v1/tickets/stream", {method: "POST", body: JSON.stringify({message, customer_id, conversation_id: convo?.id ?? null})});
     let text = "", result = null;
     await readEvents(res, ev => {
       if (ev.type === "step") $("#live-status").textContent = `Resolve agent · model call ${ev.step}…`;
@@ -396,7 +409,10 @@ async function send() {
       $("#live-text").innerHTML = rich(text);
     });
     if (!result) throw new Error("The connection closed before the agent finished.");
-    $("#result").innerHTML = renderRun(await api("/v1/runs/" + result.run_id));
+    const run = await api("/v1/runs/" + result.run_id), earlier = convo?.turns ?? [];
+    $("#result").innerHTML = renderRun(run, earlier);
+    setConvo({id: result.conversation_id, turns: [...earlier, {ticket: run.ticket, answer: run.answer}]});
+    $("#msg").value = "";
     refreshApprovalCount();
   } catch (e) { $("#result").innerHTML = `<div class="empty" style="color:var(--bad)">${esc(e.message)}</div>`; }
   btn.disabled = false; btn.textContent = "Send to agent";

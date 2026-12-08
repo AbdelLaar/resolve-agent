@@ -37,6 +37,7 @@ class Settings:
     embedding_model: str
     # Agent behaviour
     max_agent_steps: int
+    max_conversation_turns: int
     ticket_time_budget_s: float
     max_tool_result_chars: int
     refund_auto_approve_limit: float
@@ -70,6 +71,7 @@ def get_settings() -> Settings:
         retriever=os.getenv("RETRIEVER", "bm25").strip().lower(),
         embedding_model=os.getenv("EMBEDDING_MODEL", "nomic-embed-text"),
         max_agent_steps=int(os.getenv("MAX_AGENT_STEPS", "6")),
+        max_conversation_turns=int(os.getenv("MAX_CONVERSATION_TURNS", "10")),
         # Wall-clock budget for all model calls of one ticket; past it, stop retrying and escalate.
         ticket_time_budget_s=float(os.getenv("TICKET_TIME_BUDGET_S", "30")),
         max_tool_result_chars=int(os.getenv("MAX_TOOL_RESULT_CHARS", "4000")),

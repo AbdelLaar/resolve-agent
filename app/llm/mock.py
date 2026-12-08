@@ -53,6 +53,12 @@ class MockProvider:
         last_user = max(i for i, m in enumerate(messages) if m.role == "user")
         match = TICKET_RE.search(messages[last_user].content)
         ticket = (match.group(1) if match else messages[last_user].content).strip()
+        # Imitate memory: a short reply ("it's ORD-1002") or one without an order number
+        # ("it arrived broken") is read together with the customer's previous message.
+        earlier = [m.content for m in messages[:last_user] if m.role == "user"]
+        if earlier and (len(ticket.split()) <= 3 or not ORDER_RE.search(ticket)):
+            before = TICKET_RE.search(earlier[-1])
+            ticket = f"{before.group(1).strip() if before else earlier[-1]} {ticket}"
         lower = ticket.lower()
         turn = messages[last_user + 1 :]
         called = {tc.name for m in turn if m.role == "assistant" for tc in m.tool_calls}
@@ -177,6 +183,8 @@ class MockProvider:
         if kb_hits and not refund:
             top = kb_hits[0]
             parts.append(f"From our help centre ({top['source']}): {top['text'][:400]}")
+        if wants_refund and order_res is None and "escalate_to_human" not in called:
+            parts.append("If you'd like a refund for an order, please send me the order number (e.g. ORD-1234).")
         if not parts:
             parts.append("Thanks for reaching out. A member of our team will follow up shortly.")
         return Message("assistant", "\n\n".join(parts))
